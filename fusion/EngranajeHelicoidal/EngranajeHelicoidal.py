@@ -241,6 +241,8 @@ class Croquis:
         self.s = modelo.c.sketches.add(plano)
         self.s.name = '{} {}'.format(nombre, modelo.prefijo)
         self.vertical = vertical
+        # Si Fusion pone la altura en el eje horizontal del croquis, las cotas van cruzadas
+        self.cruzado = abs(self.s.xDirection.x) < 0.5
         self.puntos = []        # (punto, a, b), para comprobar que sigan a los parámetros
         self.grupos = ({}, {})  # por eje: expresión -> primer punto que la usa
         modelo.croquis.append(self)
@@ -265,7 +267,7 @@ class Croquis:
 
     def _cota(self, desde, p, eje, expr):
         O = adsk.fusion.DimensionOrientations
-        orienta = (O.HorizontalDimensionOrientation, O.VerticalDimensionOrientation)[eje]
+        orienta = (O.HorizontalDimensionOrientation, O.VerticalDimensionOrientation)[eje ^ self.cruzado]
         g = p.geometry
         texto = adsk.core.Point3D.create(g.x * 1.05 + 0.3, g.y * 1.05 + 0.3, 0)
         cota = self.s.sketchDimensions.addDistanceDimension(desde, p, orienta, texto)
@@ -277,7 +279,7 @@ class Croquis:
         self.puntos.append((p, a, b))
         o, G = self.s.originPoint, self.s.geometricConstraints
         for eje, e in enumerate((a, b)):
-            alinear = (G.addVerticalPoints, G.addHorizontalPoints)[eje]
+            alinear = (G.addVerticalPoints, G.addHorizontalPoints)[eje ^ self.cruzado]
             grupo = self.grupos[eje]
             if e in grupo:
                 q = grupo[e]
