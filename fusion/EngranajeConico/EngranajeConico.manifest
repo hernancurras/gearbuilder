@@ -1,0 +1,10 @@
+{
+  "autodeskProduct": "Fusion360",
+  "type": "script",
+  "author": "",
+  "description": {
+    "": "Engranaje cónico recto paramétrico"
+  },
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

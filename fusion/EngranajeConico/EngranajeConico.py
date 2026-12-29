@@ -1,0 +1,478 @@
+"""Engranaje cónico recto paramétrico para Autodesk Fusion.
+
+Crea un diseño nuevo con parámetros de usuario. Después se cambian las medidas en
+Modificar > Cambiar parámetros, y el modelo se actualiza solo.
+"""
+import adsk.core
+import adsk.fusion
+import math
+import traceback
+
+PUNTOS = 9          # puntos de cada flanco de evolvente
+CERO = 0.000001
+
+# ---------------------------------------------------------------------------
+# Ayudas para escribir expresiones de Fusion. Por dentro todo va sin unidades
+# (los mm como números y los ángulos en radianes), para que Fusion no mezcle.
+# ---------------------------------------------------------------------------
+def sen(x):  return 'sin(({}) * 1 rad)'.format(x)
+def cos(x):  return 'cos(({}) * 1 rad)'.format(x)
+def tan(x):  return 'tan(({}) * 1 rad)'.format(x)
+def acos(x): return '(acos({}) / 1 rad)'.format(x)
+def atan(x): return '(atan({}) / 1 rad)'.format(x)
+def raiz2(x): return 'sqrt({})'.format(x)
+def menor(a, *r): return a if not r else 'min({}; {})'.format(a, menor(*r))
+def mayor(a, *r): return a if not r else 'max({}; {})'.format(a, mayor(*r))
+def si_pasa(a, b):
+    """1 si a > b, 0 si no."""
+    return 'min(1; ceil(max(0; ({}) - ({}) - {:.6f})))'.format(a, b, CERO)
+def elegir(cond, a, b):
+    """a si cond vale 1, b si vale 0."""
+    return '(({c}) * ({a}) + (1 - ({c})) * ({b}))'.format(c=cond, a=a, b=b)
+
+CHAVETAS = [(8, 2, 1.0), (10, 3, 1.4), (12, 4, 1.8), (17, 5, 2.3), (22, 6, 2.8), (30, 8, 3.3),
+            (38, 10, 3.3), (44, 12, 3.3), (50, 14, 3.8), (58, 16, 4.3), (65, 18, 4.4), (75, 20, 4.9),
+            (85, 22, 5.4), (95, 25, 5.4), (110, 28, 6.4), (130, 32, 7.4), (150, 36, 8.4), (170, 40, 9.4),
+            (200, 45, 10.4), (230, 50, 11.4), (260, 56, 12.4), (290, 63, 12.4), (330, 70, 14.4),
+            (380, 80, 15.4), (440, 90, 17.4)]
+ROSCAS = [(1.6, 0.35), (2, 0.4), (2.5, 0.45), (3, 0.5), (4, 0.7), (5, 0.8), (6, 1.0), (8, 1.2),
+          (10, 1.5), (12, 1.8), (16, 2.0), (20, 2.5), (24, 3.0)]
+
+
+class Modelo:
+    """Diseño nuevo de Fusion con parámetros de usuario y operaciones ligadas a ellos."""
+
+    def __init__(self, app, nombre):
+        app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
+        self.d = adsk.fusion.Design.cast(app.activeProduct)
+        self.d.designType = adsk.fusion.DesignTypes.ParametricDesignType
+        self.c = self.d.rootComponent
+        self.nombre = nombre
+        self.F = adsk.fusion.FeatureOperations
+
+    # --- parámetros ---------------------------------------------------------
+    def par(self, nombre, expr, nota='', unidad=''):
+        p = self.d.userParameters.add(nombre, adsk.core.ValueInput.createByString(str(expr)), unidad, nota)
+        if not p:
+            raise RuntimeError('Fusion no aceptó el parámetro {} = {}'.format(nombre, expr))
+        return nombre
+
+    def expr(self, nombre, expr):
+        self.d.userParameters.itemByName(nombre).expression = expr
+
+    def num(self, expr):
+        """Valor de una expresión sin unidades."""
+        return self.d.unitsManager.evaluateExpression(expr, '')
+
+    def val(self, expr):
+        return adsk.core.ValueInput.createByString(expr)
+
+    def mm(self, expr):
+        return self.val('({}) * 1 mm'.format(expr))
+
+    def tabla(self, nombre, x, tabla, col):
+        """Valor de una columna según el tramo en que cae x; en partes, para no hacer una expresión larguísima."""
+        partes = []
+        pasos = ['{} * {:g}'.format(si_pasa(x, tabla[i][0]), round(tabla[i + 1][col] - tabla[i][col], 4))
+                 for i in range(len(tabla) - 1) if tabla[i + 1][col] != tabla[i][col]]
+        for i in range(0, len(pasos), 6):
+            partes.append(self.par('{}_{}'.format(nombre, i // 6 + 1), ' + '.join(pasos[i:i + 6])))
+        return self.par(nombre, ' + '.join(['{:g}'.format(tabla[0][col])] + partes))
+
+    # --- operaciones --------------------------------------------------------
+    def cilindro(self, nombre, radio, alto, op):
+        s = Croquis(self, self.c.xYConstructionPlane, nombre)
+        s.circulo(None, radio)
+        return self.extruir(s, alto, op, nombre)
+
+    def extruir(self, s, largo, op, nombre, hacia=None):
+        """Extruye; con `hacia` = (x, y, z) elige el lado mirando la normal del croquis."""
+        ent = self.c.features.extrudeFeatures.createInput(s.perfil(), op)
+        lado = adsk.fusion.ExtentDirections.PositiveExtentDirection
+        if hacia:
+            n = s.s.xDirection.crossProduct(s.s.yDirection)
+            if n.x * hacia[0] + n.y * hacia[1] + n.z * hacia[2] < 0:
+                lado = adsk.fusion.ExtentDirections.NegativeExtentDirection
+        ent.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(self.mm(largo)), lado)
+        f = self.c.features.extrudeFeatures.add(ent)
+        f.name = nombre
+        return f
+
+    def revolver(self, s, op, nombre):
+        ent = self.c.features.revolveFeatures.createInput(s.perfil(), self.c.zConstructionAxis, op)
+        ent.setAngleExtent(False, self.val('360 deg'))
+        f = self.c.features.revolveFeatures.add(ent)
+        f.name = nombre
+        return f
+
+    def plano(self, altura, nombre):
+        ent = self.c.constructionPlanes.createInput()
+        ent.setByOffset(self.c.xYConstructionPlane, self.mm(altura))
+        p = self.c.constructionPlanes.add(ent)
+        p.name = nombre
+        p.isLightBulbOn = False
+        return p
+
+    def repetir(self, operaciones):
+        cosas = adsk.core.ObjectCollection.create()
+        for f in operaciones:
+            cosas.add(f)
+        ent = self.c.features.circularPatternFeatures.createInput(cosas, self.c.zConstructionAxis)
+        ent.quantity = self.val('dientes')
+        ent.totalAngle = self.val('360 deg')
+        ent.isSymmetric = False
+        f = self.c.features.circularPatternFeatures.add(ent)
+        f.name = 'Todos los dientes'
+        return f
+
+
+class Croquis:
+    """Croquis con cada punto acotado por expresiones. (a, b) es (x, y), o (radio, altura) en el plano XZ."""
+
+    def __init__(self, modelo, plano, nombre, vertical=False):
+        self.m = modelo
+        self.s = modelo.c.sketches.add(plano)
+        self.s.name = nombre
+        self.vertical = vertical
+        self.s.isComputeDeferred = True
+
+    def _aqui(self, a, b):
+        if self.vertical:
+            return self.s.modelToSketchSpace(adsk.core.Point3D.create(a / 10, 0, b / 10))
+        return adsk.core.Point3D.create(a / 10, b / 10, 0)      # la API trabaja en cm
+
+    def punto(self, a, b):
+        va, vb = self.m.num(a), self.m.num(b)
+        o = self.s.originPoint
+        if abs(va) < 1e-7 and abs(vb) < 1e-7:
+            return o
+        p = self.s.sketchPoints.add(self._aqui(va, vb))
+        O = adsk.fusion.DimensionOrientations
+        texto = self._aqui(va * 1.05 + 1, vb * 1.05 + 1)
+        # En los dos planos, la primera medida es horizontal en el croquis y la segunda vertical
+        for v, e, orienta, alinear in ((va, a, O.HorizontalDimensionOrientation, 'addVerticalPoints'),
+                                       (vb, b, O.VerticalDimensionOrientation, 'addHorizontalPoints')):
+            if abs(v) < 1e-7:
+                getattr(self.s.geometricConstraints, alinear)(o, p)
+            else:
+                cota = self.s.sketchDimensions.addDistanceDimension(o, p, orienta, texto)
+                cota.parameter.expression = 'abs({}) * 1 mm'.format(e)
+        return p
+
+    def linea(self, p, q):
+        return self.s.sketchCurves.sketchLines.addByTwoPoints(p, q)
+
+    def arco(self, p, medio, q, radio):
+        """`medio` son dos números (mm) por donde pasa; el radio queda acotado."""
+        a = self.s.sketchCurves.sketchArcs.addByThreePoints(p, self._aqui(*medio), q)
+        cota = self.s.sketchDimensions.addRadialDimension(a, self._aqui(medio[0] + 1, medio[1] + 1))
+        cota.parameter.expression = '({}) * 1 mm'.format(radio)
+        return a
+
+    def curva(self, puntos):
+        c = adsk.core.ObjectCollection.create()
+        for p in puntos:
+            c.add(p)
+        return self.s.sketchCurves.sketchFittedSplines.add(c)
+
+    def circulo(self, centro, radio):
+        c = self.punto(*centro) if centro else self.s.originPoint
+        k = self.s.sketchCurves.sketchCircles.addByCenterRadius(c, self.m.num(radio) / 10)
+        t = c.geometry
+        cota = self.s.sketchDimensions.addDiameterDimension(k, adsk.core.Point3D.create(t.x + 1, t.y + 1, 0))
+        cota.parameter.expression = '2 * ({}) * 1 mm'.format(radio)
+
+    def poligono(self, puntos):
+        ps = [self.punto(a, b) for a, b in puntos]
+        for i, p in enumerate(ps):
+            self.linea(p, ps[(i + 1) % len(ps)])
+
+    def perfil(self):
+        self.s.isComputeDeferred = False
+        self.s.isVisible = False
+        if self.s.profiles.count != 1:
+            raise RuntimeError('El croquis "{}" dio {} perfiles en lugar de 1'.format(
+                self.s.name, self.s.profiles.count))
+        return self.s.profiles.item(0)
+
+
+# ---------------------------------------------------------------------------
+# Lo común a los tres engranajes
+# ---------------------------------------------------------------------------
+def parametros_comunes(M, z, m, ancho, eje, cubo_largo, prisionero):
+    M.par('dientes', z, 'Número de dientes')
+    M.par('modulo', m, 'Módulo (en el helicoidal, el normal; en el cónico, en el extremo grande)', 'mm')
+    M.par('ang_presion', '20 deg', 'Ángulo de presión', 'deg')
+    M.par('alto_diente', '0 mm', 'Alto del diente; 0 = 2,25 × módulo', 'mm')
+    M.par('ancho', ancho, 'Ancho del diente', 'mm')
+    M.par('eje_diam', eje, 'Diámetro del eje interior', 'mm')
+    M.par('cubo_diam', '12 mm', 'Diámetro del cubo', 'mm')
+    M.par('cubo_largo', cubo_largo, 'Largo del cubo' + ('; 0 = sin cubo' if cubo_largo == '0 mm' else ''), 'mm')
+    M.par('chavetero', 0, 'Chavetero: 1 = sí, 0 = no')
+    M.par('chavetero_ancho', '0 mm', '0 = según DIN 6885', 'mm')
+    M.par('chavetero_prof', '0 mm', 'Profundidad en el cubo; 0 = según DIN 6885', 'mm')
+    M.par('prisionero', prisionero, 'Prisionero en el cubo: 1 = sí, 0 = no. Pide eje de 2 mm o más, y cubo')
+    M.par('prisionero_diam', '0 mm', '3 mm = M3; 0 = según el eje', 'mm')
+
+
+def base_comun(M):
+    M.par('c_m', 'modulo / 1 mm', 'Los c_... son cálculos internos: no tocar')
+    M.par('c_z', 'dientes * 1')
+    M.par('c_ap', 'ang_presion / 1 rad')
+    M.par('c_b', 'ancho / 1 mm')
+    M.par('c_eje', 'eje_diam / 1 mm')
+    M.par('c_cubo_l', 'cubo_largo / 1 mm')
+    M.par('c_h', elegir(si_pasa('alto_diente / 1 mm', '0'), 'alto_diente / 1 mm', '2.25 * c_m'))
+    M.par('c_cabeza', 'c_h / 2.25')
+    M.par('c_pie', 'c_h - c_cabeza')
+
+
+def fijacion(M):
+    """Chavetero y prisionero. Usa c_r_cubo y c_r_fondo_min."""
+    M.tabla('c_chav_wn', 'c_eje', CHAVETAS, 1)
+    M.tabla('c_chav_tn', 'c_eje', CHAVETAS, 2)
+    M.par('c_chav_w', elegir(si_pasa('chavetero_ancho / 1 mm', '0'), 'chavetero_ancho / 1 mm', 'c_chav_wn'))
+    M.par('c_chav_t', elegir(si_pasa('chavetero_prof / 1 mm', '0'), 'chavetero_prof / 1 mm', 'c_chav_tn'))
+    M.par('c_pris_si', 'prisionero * {} * {}'.format(si_pasa('c_eje', '1.9999'), si_pasa('c_cubo_l', '0')))
+    M.par('c_pris_pared', 'c_r_cubo - c_eje / 2')
+    M.par('c_pris_lugar', mayor('1.6', menor('0.75 * c_eje', '2 + 0.2 * c_eje', 'c_cubo_l / 1.5', 'c_pris_pared')) + ' + 0.001')
+    saltos = [(ROSCAS[i + 1][0], ROSCAS[i][0]) for i in range(len(ROSCAS) - 1)] + [(1e9, 24)]
+    M.tabla('c_pris_auto', 'c_pris_lugar', saltos, 1)
+    M.par('c_pris_d', elegir(si_pasa('prisionero_diam / 1 mm', '0'), 'prisionero_diam / 1 mm', 'c_pris_auto'))
+    M.tabla('c_pris_resta', 'c_pris_d', [(d + 0.0001, r) for d, r in ROSCAS], 1)
+    M.par('c_pris_r', '(c_pris_d - c_pris_resta) / 2')
+
+
+def redondeo(M, s, punta_x, punta_y, lean, r_fondo, baja_y):
+    """Fondo del hueco: recta tangente al flanco, redondeo y arco de fondo. Prefijo s en los nombres."""
+    M.par(s + 'red', mayor('0.001', menor('0.25 * c_m', '0.7 * ({})'.format(baja_y), '0.9999 * (c_pie - c_cabeza)')))
+    M.par(s + 'p', '{} * {} - {} * {}'.format(punta_x, sen(lean), punta_y, cos(lean)))
+    M.par(s + 'l', raiz2('({rf} + {s}red) * ({rf} + {s}red) - ({s}p + {s}red) * ({s}p + {s}red)'.format(rf=r_fondo, s=s)))
+    M.par(s + 'cx', '{s}l * {c} + ({s}p + {s}red) * {n}'.format(s=s, c=cos(lean), n=sen(lean)))
+    M.par(s + 'cy', '{s}l * {n} - ({s}p + {s}red) * {c}'.format(s=s, c=cos(lean), n=sen(lean)))
+    M.par(s + 'ax', '{s}l * {c} + {s}p * {n}'.format(s=s, c=cos(lean), n=sen(lean)))
+    M.par(s + 'ay', '{s}l * {n} - {s}p * {c}'.format(s=s, c=cos(lean), n=sen(lean)))
+    M.par(s + 'bx', '{s}cx * {rf} / ({rf} + {s}red)'.format(s=s, rf=r_fondo))
+    M.par(s + 'by', '{s}cy * {rf} / ({rf} + {s}red)'.format(s=s, rf=r_fondo))
+
+
+def dibujar_hueco(M, plano, nombre, r_fondo, escala='1'):
+    """Un hueco entre dientes, girado medio paso para que quede un diente sobre +X.
+
+    Usa los puntos c_x0, c_y0 ... del flanco y los de `redondeo` (prefijo c_g).
+    """
+    s = Croquis(M, plano, nombre)
+    giro = 'c_medio'
+    def girado(x, y, lado):
+        return ('{q} * (({x}) * {c} - {l} * ({y}) * {n})'.format(q=escala, x=x, y=y, l=lado, c=cos(giro), n=sen(giro)),
+                '{q} * (({x}) * {n} + {l} * ({y}) * {c})'.format(q=escala, x=x, y=y, l=lado, c=cos(giro), n=sen(giro)))
+    lados = {}
+    for l in ('1', '-1'):
+        flanco = [s.punto(*girado('c_x%d' % k, 'c_y%d' % k, l)) for k in range(PUNTOS)]
+        a = s.punto(*girado('c_gax', 'c_gay', l))
+        b = s.punto(*girado('c_gbx', 'c_gby', l))
+        u = PUNTOS - 1
+        lejos = s.punto('{} * 1.2 * c_r_lejos'.format(escala), girado('c_x%d' % u, 'c_y%d' % u, l)[1])
+        s.curva(flanco)
+        s.linea(flanco[0], a)
+        s.linea(flanco[u], lejos)
+        # Punto medio del redondeo, solo para ubicar el arco
+        cx, cy, r = M.num('c_gcx'), M.num('c_gcy'), M.num('c_gred')
+        ang = [math.atan2(M.num('c_g%sy' % i) - cy, M.num('c_g%sx' % i) - cx) % (2 * math.pi) for i in 'ab']
+        t = sum(ang) / 2
+        mx, my = cx + r * math.cos(t), cy + r * math.sin(t)
+        medio = [M.num(e) for e in girado('{:.9f}'.format(mx), '{:.9f}'.format(my), l)]
+        s.arco(a, medio, b, '{} * c_gred'.format(escala))
+        lados[l] = (b, lejos)
+    s.linea(lados['1'][1], lados['-1'][1])
+    s.arco(lados['1'][0], [M.num(e) for e in girado(r_fondo, '0', '1')], lados['-1'][0], '{} * {}'.format(escala, r_fondo))
+    return s
+
+
+def terminar(M, z1, z_pris):
+    """Chavetero, prisionero y agujero del eje, de z = 0 a z1.
+
+    Apagados, los dos primeros cortes quedan dentro del agujero, que se hace al final.
+    """
+    s = Croquis(M, M.c.xYConstructionPlane, 'Chavetero')
+    x = elegir('chavetero', 'c_eje / 2 + c_chav_t', '0.3 * c_eje')
+    y = elegir('chavetero', 'c_chav_w / 2', '0.15 * c_eje')
+    s.poligono([('0.2 * c_eje', '-1 * ' + y), (x, '-1 * ' + y), (x, y), ('0.2 * c_eje', y)])
+    M.extruir(s, z1, M.F.CutFeatureOperation, 'Chavetero', (0, 0, 1))
+
+    s = Croquis(M, M.c.xZConstructionPlane, 'Prisionero', vertical=True)
+    s.circulo(('0', z_pris), elegir('c_pris_si', 'c_pris_r', menor('0.1 * c_eje', '0.2 * c_b')))
+    M.extruir(s, elegir('c_pris_si', 'c_r_cubo + 1', '0.3 * c_eje'), M.F.CutFeatureOperation, 'Prisionero', (0, -1, 0))
+
+    M.par('c_chaflan', menor('0.5', '0.05 * c_eje'))
+    s = Croquis(M, M.c.xZConstructionPlane, 'Agujero del eje', vertical=True)
+    r = 'c_eje / 2'
+    s.poligono([('0', '-0.5'), (r + ' + c_chaflan + 0.5', '-0.5'), (r, 'c_chaflan'), (r, z1 + ' - c_chaflan'),
+                (r + ' + c_chaflan + 0.5', z1 + ' + 0.5'), ('0', z1 + ' + 0.5')])
+    M.revolver(s, M.F.CutFeatureOperation, 'Agujero del eje')
+
+
+def avisos(M, lista):
+    """Un parámetro av_... por control (1 = aviso) y el total. Siguen vivos al cambiar las medidas."""
+    lista = lista + [
+        ('av_alto', si_pasa('abs(c_h / c_m - 2.25)', '0.251'), 'Alto del diente lejos de 2,25 × módulo'),
+        ('av_punta', si_pasa('0.25 * c_m', 'c_punta'), 'Diente muy fino en la punta'),
+        ('av_presion', si_pasa(menor(*['abs(ang_presion / 1 deg - {})'.format(a) for a in ('14.5', '20', '25')]), '0.01'),
+         'Ángulo de presión no usual (14,5°, 20° o 25°)'),
+        ('av_chav_norma', 'chavetero * ' + mayor(si_pasa('5.999', 'c_eje'), si_pasa('c_eje', '440'),
+                                                 si_pasa('abs(c_chav_w - c_chav_wn)', '0.01'),
+                                                 si_pasa('abs(c_chav_t - c_chav_tn)', '0.21')),
+         'Chavetero fuera de DIN 6885 (la norma empieza en ejes de 6 mm)'),
+        ('av_chav_pared', 'chavetero * ' + si_pasa('1.6 * c_m', 'c_r_fondo_min - ' + raiz2(
+            '(c_eje / 2 + c_chav_t) * (c_eje / 2 + c_chav_t) + c_chav_w * c_chav_w / 4')),
+         'Poco material entre el chavetero y los dientes'),
+        ('av_cubo', '{} * {}'.format(si_pasa('c_cubo_l', '0'), mayor(
+            si_pasa('0.25 * c_eje', 'c_pris_pared'), si_pasa('cubo_diam / 2 mm', 'c_r_cubo + 0.001'))),
+         'Pared del cubo fina, o cubo más grande de lo que entra'),
+        ('av_pris', 'c_pris_si * ' + mayor(
+            si_pasa('c_pris_d', mayor('0.75 * c_eje', '1.6') + ' + 0.001'), si_pasa('c_pris_d', 'c_pris_pared + 0.001'),
+            si_pasa('0.25 * c_pris_d', '(c_cubo_l - c_pris_d) / 2')),
+         'Prisionero grande para el eje o el cubo'),
+        ('av_pris_no', 'prisionero * (1 - c_pris_si)', 'Prisionero pedido, pero falta cubo o el eje es de menos de 2 mm'),
+    ]
+    for nombre, e, nota in lista:
+        M.par(nombre, e, 'Aviso: ' + nota)
+    M.par('AVISOS', ' + '.join(a[0] for a in lista), 'Total de avisos; 0 = medidas coherentes')
+    return [nota for nombre, _, nota in lista if M.num(nombre) > 0.5]
+
+
+def revisar_antes(M):
+    if M.num('c_punta') <= 0 or M.num('c_eje') / 2 >= M.num('c_r_fondo_min'):
+        raise RuntimeError('Las medidas iniciales no dan un engranaje posible')
+
+
+def correr(nombre, construir):
+    ui = None
+    try:
+        app = adsk.core.Application.get()
+        ui = app.userInterface
+        M = Modelo(app, nombre)
+        notas = construir(M)
+        malas = [f.name for f in M.c.features if f.healthState != adsk.fusion.FeatureHealthStates.HealthyFeatureHealthState]
+        M.c.bRepBodies.item(0).name = nombre
+        app.activeViewport.fit()
+        texto = nombre + ' listo.\n\nPara cambiar medidas: Modificar > Cambiar parámetros.'
+        texto += '\nLos que empiezan con c_ son cálculos internos. AVISOS cuenta lo que no cierra.'
+        texto += '\n\nAvisos ahora: {}'.format(len(notas)) + ''.join('\n- ' + n for n in notas)
+        if malas:
+            texto += '\n\nRevisá estas operaciones en la línea de tiempo: ' + ', '.join(malas)
+        ui.messageBox(texto)
+    except Exception:
+        if ui:
+            ui.messageBox('No se pudo crear el engranaje:\n\n' + traceback.format_exc())
+        else:
+            raise
+
+
+def calculos_conico(M):
+    base_comun(M)
+    M.par('c_sig', 'ang_ejes / 1 rad')
+    M.par('c_medio', 'PI / c_z')
+    M.par('c_u', 'dientes_par / dientes + ' + cos('c_sig'))
+    M.par('c_cono', acos('c_u / ' + raiz2('c_u * c_u + {s} * {s}'.format(s=sen('c_sig')))), 'Cono primitivo, rad')
+    M.par('c_cono_par', 'c_sig - c_cono')
+    C, S = cos('c_cono'), sen('c_cono')
+    M.par('c_rp', 'c_m * c_z / 2', 'Radio primitivo, mm')
+    M.par('c_dist', 'c_rp / ' + S, 'Distancia al vértice, mm')
+    M.par('c_dcab', atan('c_cabeza / c_dist'))
+    M.par('c_k', mayor('0.05', '1 - c_b / c_dist'), 'Escala del extremo chico')
+    M.par('c_alt', 'c_dist * ' + C)
+    M.par('c_r_fondo_a', 'c_rp - c_pie * ' + C)
+    M.par('c_r_fondo_min', 'c_k * c_r_fondo_a')
+    M.par('c_llanta', 'c_pie + ' + menor('1.1 * c_h', '0.5 * c_r_fondo_a / ' + C))
+    M.par('c_labio', 'c_k * c_pie + ' + menor('0.5 * c_m * c_k', '0.4 * c_k * c_r_fondo_a / ' + C))
+    M.par('c_r_atras', 'c_rp - c_llanta * ' + C)
+    M.par('c_montaje', 'c_alt + c_llanta * {} + c_cubo_l'.format(S), 'Distancia de montaje, mm')
+    M.par('c_r_punta', 'c_rp + c_cabeza * ' + C, 'Radio exterior, mm')
+    M.par('c_a_punta', 'c_alt - c_cabeza * ' + S)
+    M.par('c_r_frente', 'c_k * c_rp - c_labio * ' + C)
+    M.par('c_z_frente', 'c_montaje - c_k * c_alt - c_labio * ' + S)
+    M.par('c_r_cubo', menor('cubo_diam / 2 mm', '0.98 * c_r_atras'))
+
+    # Evolvente esférica, proyectada desde el vértice
+    M.par('c_sb', '{} * {}'.format(S, cos('c_ap')), 'Seno del cono base')
+    M.par('c_cb', raiz2('1 - c_sb * c_sb'), 'Coseno del cono base')
+    rueda = lambda c: acos(menor('1', '{} / c_cb'.format(cos(c))))
+    inv = lambda t: '({t} / c_sb - {a})'.format(t=t, a=atan('{} / c_sb'.format(tan(t))))
+    M.par('c_tp', rueda('c_cono'))
+    M.par('c_hueco0', 'PI / (2 * c_z) - ' + inv('c_tp'))
+    M.par('c_t0', rueda(mayor(acos('c_cb'), 'c_cono - c_dcab')))
+    M.par('c_t1', rueda('c_cono + 1.05 * c_dcab'))
+    M.par('c_t_punta', rueda('c_cono + c_dcab'))
+
+    def punto(t):
+        # radio = alt · tan(ángulo desde el eje), con cos(ángulo) = c_cb · cos(t)
+        r = 'c_alt * {} / (c_cb * {c})'.format(raiz2('1 - c_cb * c_cb * {c} * {c}'.format(c=cos(t))), c=cos(t))
+        a = 'c_hueco0 + ' + inv(t)
+        return '{} * {}'.format(r, cos(a)), '{} * {}'.format(r, sen(a))
+
+    for k in range(PUNTOS):
+        t = M.par('c_t_%d' % k, 'c_t0 + (c_t1 - c_t0) * {} / {}'.format(k, PUNTOS - 1))
+        x, y = punto(t)
+        M.par('c_x%d' % k, x)
+        M.par('c_y%d' % k, y)
+    M.par('c_r_lejos', raiz2('c_x{u} * c_x{u} + c_y{u} * c_y{u}'.format(u=PUNTOS - 1)))
+    M.par('c_td', 'c_t0 + 0.0008727')
+    x, y = punto('c_td')
+    M.par('c_xd', x)
+    M.par('c_yd', y)
+    M.par('c_lean', atan('(c_yd - c_y0) / (c_xd - c_x0)'))
+    M.par('c_r_corte', 'c_alt * ' + tan('c_cono - ' + atan('c_pie / c_dist')))
+    redondeo(M, 'c_g', 'c_x0', 'c_y0', 'c_lean', 'c_r_corte', 'c_y0 - (c_x0 - c_r_corte) * ' + tan('c_lean'))
+    M.par('c_punta', '2 * c_r_punta * (c_medio - c_hueco0 - {})'.format(inv('c_t_punta')), 'Espesor en la punta, mm')
+    fijacion(M)
+    revisar_antes(M)
+
+
+def construir(M):
+    parametros_comunes(M, 24, '1 mm', '6 mm', '5 mm', '5 mm', 1)
+    M.par('dientes_par', 36, 'Dientes del engranaje par. Para obtener el par, intercambiar con "dientes"')
+    M.par('ang_ejes', '90 deg', 'Ángulo entre ejes', 'deg')
+    calculos_conico(M)
+
+    s = Croquis(M, M.c.xZConstructionPlane, 'Cuerpo', vertical=True)
+    s.poligono([('0', '0'), ('c_r_cubo', '0'), ('c_r_cubo', 'c_cubo_l'), ('c_r_atras', 'c_cubo_l'),
+                ('c_r_punta', 'c_montaje - c_a_punta'), ('c_k * c_r_punta', 'c_montaje - c_k * c_a_punta'),
+                ('c_r_frente', 'c_z_frente'), ('0', 'c_z_frente')])
+    M.revolver(s, M.F.NewBodyFeatureOperation, 'Cuerpo')
+
+    # El mismo hueco a dos alturas: apunta al vértice, así que solo cambia la escala
+    M.par('c_baja_z', '-0.5 * c_m')
+    M.par('c_alta_z', 'c_montaje - 0.8 * c_k * c_a_punta')
+    M.par('c_q1', '(c_montaje - c_baja_z) / c_alt')
+    M.par('c_q2', '(c_montaje - c_alta_z) / c_alt')
+    ent = M.c.features.loftFeatures.createInput(M.F.CutFeatureOperation)
+    for z, q, nombre in (('c_baja_z', 'c_q1', 'Hueco grande'), ('c_alta_z', 'c_q2', 'Hueco chico')):
+        ent.loftSections.add(dibujar_hueco(M, M.plano(z, 'Plano ' + nombre.lower()), nombre, 'c_r_corte', q).perfil())
+    ent.isSolid = True
+    f = M.c.features.loftFeatures.add(ent)
+    f.name = 'Hueco entre dientes'
+    M.repetir([f])
+    terminar(M, 'c_z_frente', 'c_cubo_l / 2')
+
+    # Con los engranajes rectos equivalentes
+    M.par('c_rv1', 'c_rp / ' + cos('c_cono'))
+    M.par('c_rv2', 'c_m * dientes_par / 2 / ' + cos('c_cono_par'))
+    sa, ca = sen('c_ap'), cos('c_ap')
+    largo = lambda r: menor('{} - {r} * {s}'.format(raiz2('({r} + c_cabeza) * ({r} + c_cabeza) - {r} * {r} * {c} * {c}'.format(
+        r=r, c=ca)), r=r, s=sa), '(c_rv1 + c_rv2 - {r}) * {s}'.format(r=r, s=sa))
+    M.par('c_contacto', '({} + {}) / (PI * c_m * {})'.format(largo('c_rv1'), largo('c_rv2'), ca), 'Relación de contacto')
+    zmin = '2 * c_cabeza / c_m / ({s} * {s}) * '.format(s=sa)
+    return avisos(M, [
+        ('av_cono', si_pasa(mayor('c_cono', 'c_cono_par') + ' * 180 / PI', '81'), 'Cono de más de 81°: relación demasiado grande'),
+        ('av_ancho', mayor(si_pasa('c_b', '0.3401 * c_dist'), si_pasa('c_b', '10 * c_m')),
+         'Ancho de más de 1/3 de la distancia al vértice o de 10 × módulo'),
+        ('av_dientes', si_pasa(zmin + cos('c_cono') + ' - 0.2', 'c_z'), 'Pocos dientes: el pie queda socavado'),
+        ('av_dientes_par', si_pasa(zmin + cos('c_cono_par') + ' - 0.2', 'dientes_par'), 'Pocos dientes en el par'),
+        ('av_eje', si_pasa('0.8 * c_h', 'c_r_fondo_min - c_eje / 2'), 'Poco material entre el eje y los dientes'),
+        ('av_contacto', si_pasa('1.2', 'c_contacto'), 'Relación de contacto menor que 1,2'),
+    ])
+
+
+def run(context):
+    correr('Engranaje cónico', construir)
