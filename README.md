@@ -97,6 +97,7 @@ In Fusion, each name starts with the gear's short name, as in `g1_dientes`.
 | Module (normal for helical, at the large end for bevel) | `--modulo` | `modulo` | 1 |
 | Pressure angle | `--presion` | `ang_presion` | 20 |
 | Tooth height, 0 = 2.25 × module | `--alto` | `alto_diente` | 0 |
+| Backlash of the pair at the pitch circle, 0 = none | `--backlash` | `backlash` | 0 |
 | Face width | `--ancho` | `ancho` | 5 (bevel 6; Fusion: spur 8, helical 10) |
 | Bore diameter, from 1 mm | `--eje` | `eje_diam` | 5 |
 | Hub diameter | `--cubo` | `cubo_diam` | 12 |
@@ -121,6 +122,7 @@ Both versions warn about:
 - too little material between the bore or keyway and the teeth
 - low contact ratio, or low helix overlap
 - face width outside the usual range
+- backlash over 0.2 × module
 - a non-standard pressure angle or keyway (DIN 6885-1 starts at 6 mm shafts)
 - a hub or set screw that doesn't fit
 
@@ -128,7 +130,8 @@ Python also warns about non-standard modules and set screw sizes, and refuses co
 
 ## Limits
 
-- Sizes are nominal. There is **no backlash** and there are no tolerances, so allow for both when you make the parts.
+- **Backlash is 0 by default**, which leaves meshing gears no clearance, so set it before you make them. It is the total for the pair: each gear takes half, so give both the same value. A common starting point is 0.04 to 0.1 × module.
+- Sizes are nominal, without tolerances.
 - The set screw hole is drawn at tap drill size, without the thread.
 - Two helical gears on parallel shafts need the same angle with opposite signs.
 - Bevel gears are straight only: no spiral, Zerol or hypoid.

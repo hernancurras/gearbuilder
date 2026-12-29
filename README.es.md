@@ -66,6 +66,7 @@ En Fusion, cada nombre empieza con el nombre corto del engranaje, como `g1_dient
 | `modulo` | `modulo` | Módulo. Normal en el helicoidal; en el extremo grande en el cónico |
 | `presion` | `ang_presion` | Ángulo de presión, 20° por defecto |
 | `alto` | `alto_diente` | Alto del diente; 0 = 2,25 × módulo |
+| `backlash` | `backlash` | Juego total del par sobre el primitivo; 0 = sin juego |
 | `ancho` | `ancho` | Ancho del diente |
 | `eje` | `eje_diam` | Diámetro del eje, desde 1 mm |
 | `cubo`, `cubo-largo` | `cubo_diam`, `cubo_largo` | Cubo; largo 0 = sin cubo (recto y helicoidal) |
@@ -82,7 +83,10 @@ En Fusion, cada nombre empieza con el nombre corto del engranaje, como `g1_dient
 
 - Dos helicoidales de ejes paralelos necesitan el mismo ángulo con signo opuesto.
 - El par del cónico se obtiene intercambiando `dientes` y `par` (en Fusion, `dientes_par`).
-- Las medidas son nominales: no hay juego entre dientes ni tolerancias.
+- **El juego (backlash) es 0 por defecto** y así los dientes no tienen holgura: hay que darle un valor antes
+  de fabricar. Es el total del par y cada engranaje aporta la mitad, así que va el mismo valor en los dos.
+  Un punto de partida habitual es de 0,04 a 0,1 × módulo.
+- Las medidas son nominales, sin tolerancias.
 - El agujero del prisionero lleva el diámetro de la broca; la rosca no está dibujada.
 - Los controles son reglas prácticas, no un cálculo de resistencia. Alguien calificado
   debería revisar el diseño antes de fabricarlo o usarlo.

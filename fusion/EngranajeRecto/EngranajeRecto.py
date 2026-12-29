@@ -387,12 +387,18 @@ class Campo:
         self.nota, self.minimo, self.maximo, self.clase, self.grupo = nota or etiqueta, minimo, maximo, clase, grupo
 
 
+def juego_habitual(v):
+    return 'Juego habitual: {:.2f} a {:.2f} mm'.format(0.04 * v['modulo'], 0.1 * v['modulo'])
+
+
 def campos_dientes(minimo, maximo, ancho):
     return [
         Campo('dientes', 'Número de dientes', 24, '', '', minimo, maximo, 'entero'),
         Campo('modulo', 'Módulo', 1, 'mm', 'Módulo (en el helicoidal, el normal; en el cónico, en el extremo grande)', 0.5, 12),
         Campo('ang_presion', 'Ángulo de presión', 20, 'deg', '', 14.5, 30),
         Campo('alto_diente', 'Alto del diente (0 = auto)', 0, 'mm', 'Alto del diente; 0 = 2,25 × módulo', 0, 40),
+        Campo('backlash', 'Juego (backlash)', 0, 'mm', 'Juego total del par sobre el primitivo; cada engranaje aporta la mitad, '
+              'así que va el mismo valor en los dos', 0, 5),
         Campo('ancho', 'Ancho', ancho, 'mm', 'Ancho del diente', 1, 200),
         Campo('eje_diam', 'Diámetro del eje', 5, 'mm', 'Diámetro del eje interior', 1, 400),
     ]
@@ -417,6 +423,7 @@ def base_comun(M):
     M.par('c_z', 'dientes * 1')
     M.par('c_ap', 'ang_presion / 1 rad')
     M.par('c_b', 'ancho / 1 mm')
+    M.par('c_juego', 'backlash / 1 mm')
     M.par('c_eje', 'eje_diam / 1 mm')
     M.par('c_cubo_l', 'cubo_largo / 1 mm')
     M.par('c_h', elegir(si_pasa('alto_diente / 1 mm', '0'), 'alto_diente / 1 mm', '2.25 * c_m'))
@@ -522,6 +529,7 @@ def avisos(M, lista):
     lista = lista + [
         ('av_alto', si_pasa('abs(c_h / c_m - 2.25)', '0.251'), 'Alto del diente lejos de 2,25 × módulo'),
         ('av_punta', si_pasa('0.25 * c_m', 'c_punta'), 'Diente muy fino en la punta'),
+        ('av_juego', si_pasa('c_juego', '0.2 * c_m'), 'Juego de más de 0,2 × módulo'),
         ('av_presion', si_pasa(menor(*['abs(ang_presion / 1 deg - {})'.format(a) for a in ('14.5', '20', '25')]), '0.01'),
          'Ángulo de presión no usual (14,5°, 20° o 25°)'),
         ('av_chav_norma', 'chavetero * ' + mayor(si_pasa('5.999', 'c_eje'), si_pasa('c_eje', '440'),
@@ -762,7 +770,7 @@ def calculos_cilindrico(M, helice):
     M.par('c_r_punta', 'c_rp + c_cabeza', 'Radio exterior, mm')
     M.par('c_r_fondo_min', 'c_rp - c_pie', 'Radio de fondo, mm')
     M.par('c_r_cubo', menor('cubo_diam / 2 mm', '0.98 * c_r_fondo_min'))
-    M.par('c_hueco0', 'PI / (2 * c_z) - ({} - c_at)'.format(tan('c_at')))
+    M.par('c_hueco0', 'PI / (2 * c_z) + c_juego / (4 * c_rp) - ({} - c_at)'.format(tan('c_at')))
     M.par('c_r0', mayor('c_rb', 'c_r_fondo_min + c_pie - c_cabeza'))
     rueda = lambda r: raiz2(mayor('0', '({r}) * ({r}) / (c_rb * c_rb) - 1'.format(r=r)))
     M.par('c_t0', rueda('c_r0'))
@@ -809,17 +817,18 @@ def resumen_cilindrico(v):
     at = math.atan(math.tan(math.radians(v['ang_presion'])) / math.cos(b))
     punta, fondo = d + 2 * cabeza, d - 2.5 * cabeza
     t = math.sqrt(max(0, (punta / (d * math.cos(at))) ** 2 - 1))
-    grosor = math.pi / 2 / v['dientes'] + math.tan(at) - at - (t - math.atan(t))
+    grosor = math.pi / 2 / v['dientes'] - v['backlash'] / (2 * d) + math.tan(at) - at - (t - math.atan(t))
     mal = ''
     if grosor <= 0:
-        mal = 'Los dientes terminan en filo: bajá el alto o el ángulo de presión.'
+        mal = 'Los dientes terminan en filo: bajá el alto, el ángulo de presión o el juego.'
     elif v['eje_diam'] >= fondo - 0.1:
         mal = 'El eje corta los dientes: tiene que medir menos de {:.1f} mm.'.format(fondo)
     elif v['cubo_largo'] > 0 and min(v['cubo_diam'], 0.98 * fondo) <= v['eje_diam'] + 0.1:
         mal = 'El cubo tiene que ser más grande que el eje.'
     return ['Diámetro primitivo: {:.2f} mm'.format(d), 'Diámetro exterior: {:.2f} mm'.format(punta),
             'Diámetro de fondo: {:.2f} mm'.format(fondo),
-            'Distancia entre ejes: (primitivo + primitivo del par) / 2'], mal
+            'Distancia entre ejes: (primitivo + primitivo del par) / 2',
+            juego_habitual(v)], mal
 
 
 def construir(M):

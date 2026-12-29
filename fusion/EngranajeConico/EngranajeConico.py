@@ -387,12 +387,18 @@ class Campo:
         self.nota, self.minimo, self.maximo, self.clase, self.grupo = nota or etiqueta, minimo, maximo, clase, grupo
 
 
+def juego_habitual(v):
+    return 'Juego habitual: {:.2f} a {:.2f} mm'.format(0.04 * v['modulo'], 0.1 * v['modulo'])
+
+
 def campos_dientes(minimo, maximo, ancho):
     return [
         Campo('dientes', 'Número de dientes', 24, '', '', minimo, maximo, 'entero'),
         Campo('modulo', 'Módulo', 1, 'mm', 'Módulo (en el helicoidal, el normal; en el cónico, en el extremo grande)', 0.5, 12),
         Campo('ang_presion', 'Ángulo de presión', 20, 'deg', '', 14.5, 30),
         Campo('alto_diente', 'Alto del diente (0 = auto)', 0, 'mm', 'Alto del diente; 0 = 2,25 × módulo', 0, 40),
+        Campo('backlash', 'Juego (backlash)', 0, 'mm', 'Juego total del par sobre el primitivo; cada engranaje aporta la mitad, '
+              'así que va el mismo valor en los dos', 0, 5),
         Campo('ancho', 'Ancho', ancho, 'mm', 'Ancho del diente', 1, 200),
         Campo('eje_diam', 'Diámetro del eje', 5, 'mm', 'Diámetro del eje interior', 1, 400),
     ]
@@ -417,6 +423,7 @@ def base_comun(M):
     M.par('c_z', 'dientes * 1')
     M.par('c_ap', 'ang_presion / 1 rad')
     M.par('c_b', 'ancho / 1 mm')
+    M.par('c_juego', 'backlash / 1 mm')
     M.par('c_eje', 'eje_diam / 1 mm')
     M.par('c_cubo_l', 'cubo_largo / 1 mm')
     M.par('c_h', elegir(si_pasa('alto_diente / 1 mm', '0'), 'alto_diente / 1 mm', '2.25 * c_m'))
@@ -522,6 +529,7 @@ def avisos(M, lista):
     lista = lista + [
         ('av_alto', si_pasa('abs(c_h / c_m - 2.25)', '0.251'), 'Alto del diente lejos de 2,25 × módulo'),
         ('av_punta', si_pasa('0.25 * c_m', 'c_punta'), 'Diente muy fino en la punta'),
+        ('av_juego', si_pasa('c_juego', '0.2 * c_m'), 'Juego de más de 0,2 × módulo'),
         ('av_presion', si_pasa(menor(*['abs(ang_presion / 1 deg - {})'.format(a) for a in ('14.5', '20', '25')]), '0.01'),
          'Ángulo de presión no usual (14,5°, 20° o 25°)'),
         ('av_chav_norma', 'chavetero * ' + mayor(si_pasa('5.999', 'c_eje'), si_pasa('c_eje', '440'),
@@ -782,7 +790,7 @@ def calculos_conico(M):
     rueda = lambda c: acos(menor('1', '{} / c_cb'.format(cos(c))))
     inv = lambda t: '({t} / c_sb - {a})'.format(t=t, a=atan('{} / c_sb'.format(tan(t))))
     M.par('c_tp', rueda('c_cono'))
-    M.par('c_hueco0', 'PI / (2 * c_z) - ' + inv('c_tp'))
+    M.par('c_hueco0', 'PI / (2 * c_z) + c_juego / (4 * c_rp) - ' + inv('c_tp'))
     M.par('c_t0', rueda(mayor(acos('c_cb'), 'c_cono - c_dcab')))
     M.par('c_t1', rueda('c_cono + 1.05 * c_dcab'))
     M.par('c_t_punta', rueda('c_cono + c_dcab'))
@@ -871,7 +879,8 @@ def resumen_conico(v):
         mal = 'El cubo tiene que ser más grande que el eje.'
     return ['Diámetro primitivo: {:.2f} mm'.format(d), 'Diámetro exterior: {:.2f} mm'.format(d + 2 * cabeza * math.cos(cono)),
             'Cono primitivo: {:.2f}° (el del par, {:.2f}°)'.format(math.degrees(cono), math.degrees(s - cono)),
-            'Ancho recomendado: hasta {:.1f} mm'.format(min(dist / 3, 10 * v['modulo']))], mal
+            'Ancho recomendado: hasta {:.1f} mm'.format(min(dist / 3, 10 * v['modulo'])),
+            juego_habitual(v)], mal
 
 
 CAMPOS = campos_dientes(10, 120, 6)

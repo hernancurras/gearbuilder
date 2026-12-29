@@ -18,7 +18,7 @@ También se puede importar:
     print(g.avisos()); g.exportar("conico.step")
 
 Medidas en mm y grados. El STEP lleva medidas nominales: sin juego entre
-dientes, sin tolerancias y sin la rosca del prisionero dibujada.
+dientes (salvo con --backlash), sin tolerancias y sin la rosca dibujada.
 """
 import argparse
 import math
@@ -74,6 +74,7 @@ class _Engranaje:
     modulo: float = _p(1.0, "módulo en mm", 0.5, 12)
     presion: float = _p(20.0, "ángulo de presión en grados", 14.5, 30)
     alto: float = _p(0.0, "alto del diente; 0 = 2,25 × módulo", 0, 40)
+    backlash: float = _p(0.0, "juego total del par sobre el primitivo; cada engranaje aporta la mitad", 0, 5)
     ancho: float = _p(5.0, "ancho del engranaje", 1, 200)
     eje: float = _p(5.0, "diámetro del eje interior", 1, 400)
     cubo: float = _p(12.0, "diámetro del cubo", 2, 600)
@@ -123,6 +124,8 @@ class _Engranaje:
             av.append(f"Alto del diente {self.h:.2f} mm: lo normal es 2,25 × módulo = {2.25 * m:.2f} mm")
         if self.punta < 0.25 * m:
             av.append(f"Espesor en la punta {self.punta:.2f} mm: debería ser de al menos {0.25 * m:.2f} mm")
+        if self.backlash > 0.2 * m:
+            av.append(f"Juego de {self.backlash:g} mm: es más de 0,2 × módulo")
         if min(abs(m - x) for x in MODULOS) > 0.001:
             av.append(f"Módulo {m:g} mm: no está en la serie normalizada")
         if min(abs(self.presion - x) for x in (14.5, 20, 25)) > 0.01:
@@ -212,7 +215,7 @@ class _Engranaje:
 
     def _validar(self):
         if self.punta <= 0:
-            raise ValueError("Los dientes terminan en filo antes de la punta: bajá el alto o el ángulo de presión")
+            raise ValueError("Los dientes terminan en filo antes de la punta: bajá el alto, el ángulo de presión o el juego")
         if self.r_red <= 0:
             raise ValueError("El fondo entre dientes se cierra: bajá el alto o subí los dientes")
         if self.eje / 2 >= self.r_fondo_min:
@@ -245,7 +248,7 @@ class Recto(_Engranaje):
         rf = self.r_fondo_perfil = self.r_fondo_min = rp - self.pie
         self.r_cubo = min(self.cubo / 2, 0.98 * rf)
         inv = tan(self.a_t) - self.a_t
-        self.hueco = lambda t: pi / (2 * z) - inv + t - atan(t)      # medio ángulo del hueco
+        self.hueco = lambda t: pi / (2 * z) + self.backlash / (4 * rp) - inv + t - atan(t)      # medio ángulo del hueco
         r0 = max(rb, rf + self.pie - self.cabeza)
         t0 = sqrt(max(0, (r0 / rb) ** 2 - 1))
         t1 = sqrt((self.r_punta / rb) ** 2 - 1)
@@ -361,7 +364,7 @@ class Conico(_Engranaje):
         db = asin(sin(d) * cos(a))
         rueda = lambda c: acos(min(1, cos(c) / cos(db)))
         inv = lambda t: t / sin(db) - atan(tan(t) / sin(db))
-        hueco = self.hueco = lambda t: pi / (2 * z) - inv(rueda(d)) + inv(t)
+        hueco = self.hueco = lambda t: pi / (2 * z) + self.backlash / (4 * rp) - inv(rueda(d)) + inv(t)
         rad = lambda t: A * tan(acos(cos(db) * cos(t)))
         pto = lambda t: (rad(t) * cos(hueco(t)), rad(t) * sin(hueco(t)))
         t0 = rueda(max(db, d - atan(self.cabeza / R)))
