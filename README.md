@@ -79,7 +79,7 @@ Each gear has a short name, such as `g1` or `corona`, which starts the name of a
 
 To make meshing gears share a size, type the other gear's parameter instead of a number, in the dialog or later. With `g1_modulo` as the module of the second gear, changing `g1_modulo` updates both.
 
-Each gear is a component with one body, placed next to the previous one. You position it with joints. In a design of type *Part*, which can't hold components, it is added as a body.
+Each gear is a component with one body, placed next to the previous one. The body is named after its teeth and module, such as `Gear 24T 1.25M`. That name is set when the gear is created and doesn't change with the parameters. You position it with joints. In a design of type *Part*, which can't hold components, it is added as a body.
 
 In the parameter list, names with `_c_`, such as `g1_c_rp`, are internal calculations. Names with `_av_` turn to 1 when something doesn't add up, and `g1_AVISOS` is the total.
 

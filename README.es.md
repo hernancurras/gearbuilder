@@ -50,7 +50,7 @@ Cada engranaje tiene un nombre corto, como `g1` o `corona`, con el que empiezan 
 
 Para que dos engranajes compartan una medida, se escribe el parámetro del otro en lugar de un número. Con `g1_modulo` como módulo del segundo, al cambiar `g1_modulo` cambian los dos.
 
-Cada engranaje es un componente con un cuerpo, y queda al lado del anterior; la posición final se da con uniones. En un diseño de tipo *Part*, que no admite componentes, se agrega como cuerpo.
+Cada engranaje es un componente con un cuerpo. El cuerpo lleva sus dientes y su módulo en el nombre, como `Gear 24T 1.25M`; se pone al crearlo y no cambia con los parámetros. El engranaje queda al lado del anterior; la posición final se da con uniones. En un diseño de tipo *Part*, que no admite componentes, se agrega como cuerpo.
 
 > **Estado:** los scripts todavía se están probando dentro de Fusion; hasta ahora se revisaron con un simulador de su API. Al terminar, cada script cambia un momento el módulo y el eje, comprueba que el modelo los siga y avisa si algo no respondió.
 

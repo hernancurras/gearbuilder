@@ -717,7 +717,7 @@ class Cuadro:
             M.medidas()
             notas = self.construir(M)
             malas = comprobar(M)
-            M.cuerpo.name = '{} {}'.format(self.tipo, prefijo)
+            M.cuerpo.name = 'Gear {:.0f}T {:g}M'.format(M.num('c_z'), round(M.num('c_m'), 4))     # Gear 24T 1.25M
         except Exception:
             M.deshacer()
             raise
