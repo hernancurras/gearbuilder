@@ -52,7 +52,7 @@ Para que dos engranajes compartan una medida, se escribe el parámetro del otro 
 
 Cada engranaje es un componente con un cuerpo. El cuerpo lleva sus dientes y su módulo en el nombre, como `Gear 24T 1.25M`; se pone al crearlo y no cambia con los parámetros. El engranaje queda al lado del anterior; la posición final se da con uniones. En un diseño de tipo *Part*, que no admite componentes, se agrega como cuerpo.
 
-> **Estado:** los scripts todavía se están probando dentro de Fusion; hasta ahora se revisaron con un simulador de su API. Al terminar, cada script cambia un momento el módulo y el eje, comprueba que el modelo los siga y avisa si algo no respondió.
+Al terminar, el script cambia un momento el módulo y el eje, comprueba que el modelo los siga y avisa si algo no respondió.
 
 En la tabla de parámetros, los nombres con `_c_` son cálculos internos: no tocarlos. Los que llevan `_av_` valen 1 cuando algo no cierra, y `g1_AVISOS` da el total.
 

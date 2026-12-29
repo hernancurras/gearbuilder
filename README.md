@@ -83,7 +83,7 @@ Each gear is a component with one body, placed next to the previous one. The bod
 
 In the parameter list, names with `_c_`, such as `g1_c_rp`, are internal calculations. Names with `_av_` turn to 1 when something doesn't add up, and `g1_AVISOS` is the total.
 
-> **Status:** the Fusion scripts are still being tested inside Fusion. So far they were checked against a simulator of its API, which rebuilt the shapes and compared them with the Python version. When a script finishes, it briefly changes the module and bore, checks that the model follows, and reports anything that didn't. If one fails, please open an issue with the message it shows.
+When it finishes, the script briefly changes the module and bore, checks that the model follows, and reports anything that didn't. If it fails, please open an issue with the message it shows.
 
 ## Parameters
 
