@@ -40,19 +40,25 @@ El helicoidal doble puede tardar cerca de medio minuto.
 1. Descomprimir la carpeta en un lugar fijo.
 2. En Fusion: **Utilidades > Complementos > Scripts y complementos** (Mayús + S).
 3. Con el botón **+**, agregar la carpeta de un engranaje, por ejemplo `EngranajeRecto`.
-4. Elegirlo y pulsar **Ejecutar**. Crea un diseño nuevo.
-5. Cambiar medidas en **Modificar > Cambiar parámetros**.
-6. Guardar el diseño, o exportarlo como `.f3d` o `.step`. El script no hace falta otra vez.
+4. Abrir el diseño donde van a ir los engranajes, elegir el script y pulsar **Ejecutar**.
+5. Completar el cuadro. Muestra los diámetros a medida que se escribe, y si una medida no se puede construir dice por qué. Pulsar **Crear**.
+6. Ejecutarlo de nuevo, o ejecutar otro de los scripts, para agregar más engranajes.
+
+### Varios engranajes en un diseño
+
+Cada engranaje tiene un nombre corto, como `g1` o `corona`, con el que empiezan todos sus parámetros: `g1_dientes`, `g1_modulo`, etc. Así se cambia cada uno por separado en **Modificar > Cambiar parámetros**.
+
+Para que dos engranajes compartan una medida, se escribe el parámetro del otro en lugar de un número. Con `g1_modulo` como módulo del segundo, al cambiar `g1_modulo` cambian los dos.
+
+Cada engranaje es un componente con un cuerpo, y queda al lado del anterior; la posición final se da con uniones. En un diseño de tipo *Part*, que no admite componentes, se agrega como cuerpo.
 
 > **Estado:** los scripts todavía se están probando dentro de Fusion; hasta ahora se revisaron con un simulador de su API. Al terminar, cada script cambia un momento el módulo y el eje, comprueba que el modelo los siga y avisa si algo no respondió.
 
-En la tabla de parámetros:
-
-- Los de arriba (`dientes`, `modulo`, `ancho`, `eje_diam`...) son los que se editan.
-- Los que empiezan con `c_` son cálculos internos: no tocarlos.
-- Los que empiezan con `av_` valen 1 cuando algo no cierra, y `AVISOS` da el total.
+En la tabla de parámetros, los nombres con `_c_` son cálculos internos: no tocarlos. Los que llevan `_av_` valen 1 cuando algo no cierra, y `g1_AVISOS` da el total.
 
 ## Parámetros
+
+En Fusion, cada nombre empieza con el nombre corto del engranaje, como `g1_dientes`.
 
 | Python | Fusion | Qué es |
 |---|---|---|
@@ -80,5 +86,5 @@ En la tabla de parámetros:
 - El agujero del prisionero lleva el diámetro de la broca; la rosca no está dibujada.
 - Los controles son reglas prácticas, no un cálculo de resistencia. Alguien calificado
   debería revisar el diseño antes de fabricarlo o usarlo.
-- Fusion no frena una combinación imposible, por ejemplo un eje más grande que los dientes:
-  la operación queda marcada en rojo en la línea de tiempo. Python la rechaza con un mensaje.
+- Python y el cuadro de Fusion rechazan una combinación imposible. Si se la escribe después en la
+  lista de parámetros, la operación queda marcada en rojo en la línea de tiempo.

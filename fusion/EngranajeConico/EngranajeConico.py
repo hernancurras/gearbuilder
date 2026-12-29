@@ -1,11 +1,14 @@
 """Engranaje cónico recto paramétrico para Autodesk Fusion.
 
-Crea un diseño nuevo con parámetros de usuario. Después se cambian las medidas en
-Modificar > Cambiar parámetros, y el modelo se actualiza solo.
+Muestra un cuadro con las medidas y agrega el engranaje al diseño abierto, con sus propios parámetros. Se puede ejecutar
+todas las veces que haga falta, por ejemplo para armar una caja reductora.
+Las medidas se cambian en Modificar > Cambiar parámetros.
 """
 import adsk.core
 import adsk.fusion
 import math
+import os
+import re
 import traceback
 
 PUNTOS = 9          # puntos de cada flanco de evolvente
@@ -40,36 +43,139 @@ ROSCAS = [(1.6, 0.35), (2, 0.4), (2.5, 0.45), (3, 0.5), (4, 0.7), (5, 0.8), (6, 
 
 
 class Modelo:
-    """Diseño nuevo de Fusion con parámetros de usuario y operaciones ligadas a ellos."""
+    """Un engranaje dentro del diseño abierto: su componente, su cuerpo y sus parámetros.
 
-    def __init__(self, app, nombre):
-        app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
-        self.d = adsk.fusion.Design.cast(app.activeProduct)
-        self.d.designType = adsk.fusion.DesignTypes.ParametricDesignType
-        self.c = self.d.rootComponent
-        self.nombre = nombre
+    Adentro los parámetros se escriben sin prefijo ('dientes'); en Fusion quedan como 'g1_dientes',
+    así cada engranaje del mismo diseño tiene los suyos.
+    """
+
+    def __init__(self, d, tipo, prefijo, campos, valores):
+        self.d, self.tipo, self.prefijo = d, tipo, prefijo
+        self.campos, self.valores = campos, valores
+        self.raiz = d.rootComponent
+        self.nombres = set()
         self.croquis = []
         self.F = adsk.fusion.FeatureOperations
+        self.ocurrencia = self.cuerpo = None
+        self.solo = self.raiz.occurrences.count == 0 and self.raiz.bRepBodies.count == 0
+        # Lo que el usuario haya movido a mano queda donde está
+        if d.snapshots.hasPendingSnapshot:
+            d.snapshots.add()
+        # Lo oculto no participa en los cortes: se esconde el resto mientras se construye
+        self.ocultos = [x for x in list(self.raiz.occurrences) + list(self.raiz.bRepBodies) if x.isLightBulbOn]
+        for x in self.ocultos:
+            x.isLightBulbOn = False
+        try:
+            self.ocurrencia = self.raiz.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+            self.c = self.ocurrencia.component
+            self.c.name = '{} {}'.format(tipo, prefijo)
+        except RuntimeError:
+            self.c = self.raiz      # los diseños de tipo Part no admiten componentes: queda como cuerpo
+        self.previas = 0 if self.ocurrencia else self.c.features.count
+
+    def mostrar(self):
+        for x in self.ocultos:
+            x.isLightBulbOn = True
+        self.ocultos = []
+
+    def deshacer(self):
+        """Si algo falla, no deja restos en el diseño del usuario."""
+        cosas = [self.ocurrencia] if self.ocurrencia else self.operaciones()[::-1] + [q.s for q in self.croquis]
+        ps = self.d.userParameters
+        cosas += [ps.item(k) for k in range(ps.count) if ps.item(k).name.startswith(self.prefijo + '_')][::-1]
+        for x in cosas:
+            try:
+                x.deleteMe()
+            except RuntimeError:
+                pass
+
+    def recalcular(self):
+        if self.solo:
+            self.d.computeAll()
+        else:
+            adsk.doEvents()
+
+    def operaciones(self):
+        f = self.c.features
+        return [f.item(k) for k in range(self.previas, f.count)]
+
+    def ubicar(self):
+        """Pone el engranaje al lado de lo que ya hay, sobre X."""
+        borde = [x.boundingBox.maxPoint.x for x in list(self.raiz.occurrences) + list(self.raiz.bRepBodies)
+                 if x != self.ocurrencia and not (self.ocurrencia is None and x == self.cuerpo) and x.boundingBox]
+        if not borde:
+            return
+        m = adsk.core.Matrix3D.create()
+        m.translation = adsk.core.Vector3D.create(max(borde) + self.num('c_r_punta') / 10 + 0.5, 0, 0)
+        if self.ocurrencia:
+            self.ocurrencia.transform2 = m
+            if self.d.snapshots.hasPendingSnapshot:
+                self.d.snapshots.add()
+        else:
+            cosas = adsk.core.ObjectCollection.create()
+            cosas.add(self.cuerpo)
+            ent = self.c.features.moveFeatures.createInput2(cosas)
+            ent.defineAsFreeMove(m)
+            self.c.features.moveFeatures.add(ent)
 
     # --- parámetros ---------------------------------------------------------
+    def _n(self, expr):
+        """Agrega el prefijo a los parámetros propios que aparecen en una expresión."""
+        return re.sub(r'[A-Za-z_]\w*', lambda k: self.prefijo + '_' + k.group() if k.group() in self.nombres else k.group(), expr)
+
     def par(self, nombre, expr, nota='', unidad=''):
-        p = self.d.userParameters.add(nombre, adsk.core.ValueInput.createByString(str(expr)), unidad, nota)
+        e = self._n(str(expr))
+        p = self.d.userParameters.add(self.prefijo + '_' + nombre, adsk.core.ValueInput.createByString(e), unidad, nota)
         if not p:
-            raise RuntimeError('Fusion no aceptó el parámetro {} = {}'.format(nombre, expr))
+            raise RuntimeError('Fusion no aceptó el parámetro {} = {}'.format(nombre, e))
+        self.nombres.add(nombre)
         return nombre
 
+    def medidas(self):
+        """Crea los parámetros que edita el usuario, con lo que puso en el cuadro."""
+        for c in self.campos:
+            expr, valor = self.valores[c.id]
+            fijo = '{:.9g} {}'.format(valor, c.unidad).strip()
+            nombre = self.prefijo + '_' + c.id
+            if re.match(r'^[-+\d.,\s]+$', expr):
+                expr = fijo
+            # La expresión va tal cual, para poder escribir por ejemplo g1_modulo; si Fusion la entiende
+            # distinto que el cuadro, queda el valor
+            try:
+                p = self.d.userParameters.add(nombre, adsk.core.ValueInput.createByString(expr), c.unidad, c.nota)
+            except RuntimeError:
+                p = None
+            p = p or self.d.userParameters.add(nombre, adsk.core.ValueInput.createByString(fijo), c.unidad, c.nota)
+            if not p:
+                raise RuntimeError('Fusion no aceptó el parámetro {} = {}'.format(nombre, fijo))
+            self.nombres.add(c.id)
+            if abs(self.num(c.id + (' / 1 ' + c.unidad if c.unidad else ' * 1')) - valor) > 1e-6:
+                p.expression = fijo
+
+    def _par(self, nombre):
+        return self.d.userParameters.itemByName(self.prefijo + '_' + nombre)
+
     def expr(self, nombre, expr):
-        self.d.userParameters.itemByName(nombre).expression = expr
+        self._par(nombre).expression = self._n(expr)
 
     def num(self, expr):
         """Valor de una expresión sin unidades."""
-        return self.d.unitsManager.evaluateExpression(expr, '')
+        return self.d.unitsManager.evaluateExpression(self._n(expr), '')
 
     def val(self, expr):
-        return adsk.core.ValueInput.createByString(expr)
+        return adsk.core.ValueInput.createByString(self._n(expr))
 
     def mm(self, expr):
         return self.val('({}) * 1 mm'.format(expr))
+
+    def crear(self, coleccion, ent, nombre):
+        """Agrega una operación que solo toca el cuerpo de este engranaje."""
+        if self.cuerpo:
+            ent.participantBodies = [self.cuerpo]
+        f = coleccion.add(ent)
+        f.name = '{} {}'.format(nombre, self.prefijo)
+        self.cuerpo = f.bodies.item(0)
+        return f
 
     def tabla(self, nombre, x, tabla, col):
         """Valor de una columna según el tramo en que cae x; en partes, para no hacer una expresión larguísima."""
@@ -95,22 +201,18 @@ class Modelo:
             if n.x * hacia[0] + n.y * hacia[1] + n.z * hacia[2] < 0:
                 lado = adsk.fusion.ExtentDirections.NegativeExtentDirection
         ent.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(self.mm(largo)), lado)
-        f = self.c.features.extrudeFeatures.add(ent)
-        f.name = nombre
-        return f
+        return self.crear(self.c.features.extrudeFeatures, ent, nombre)
 
     def revolver(self, s, op, nombre):
         ent = self.c.features.revolveFeatures.createInput(s.perfil(), self.c.zConstructionAxis, op)
         ent.setAngleExtent(False, self.val('360 deg'))
-        f = self.c.features.revolveFeatures.add(ent)
-        f.name = nombre
-        return f
+        return self.crear(self.c.features.revolveFeatures, ent, nombre)
 
     def plano(self, altura, nombre):
         ent = self.c.constructionPlanes.createInput()
         ent.setByOffset(self.c.xYConstructionPlane, self.mm(altura))
         p = self.c.constructionPlanes.add(ent)
-        p.name = nombre
+        p.name = '{} {}'.format(nombre, self.prefijo)
         p.isLightBulbOn = False
         return p
 
@@ -123,7 +225,7 @@ class Modelo:
         ent.totalAngle = self.val('360 deg')
         ent.isSymmetric = False
         f = self.c.features.circularPatternFeatures.add(ent)
-        f.name = 'Todos los dientes'
+        f.name = 'Todos los dientes ' + self.prefijo
         return f
 
 
@@ -137,7 +239,7 @@ class Croquis:
     def __init__(self, modelo, plano, nombre, vertical=False):
         self.m = modelo
         self.s = modelo.c.sketches.add(plano)
-        self.s.name = nombre
+        self.s.name = '{} {}'.format(nombre, modelo.prefijo)
         self.vertical = vertical
         self.puntos = []        # (punto, a, b), para comprobar que sigan a los parámetros
         self.grupos = ({}, {})  # por eje: expresión -> primer punto que la usa
@@ -167,7 +269,7 @@ class Croquis:
         g = p.geometry
         texto = adsk.core.Point3D.create(g.x * 1.05 + 0.3, g.y * 1.05 + 0.3, 0)
         cota = self.s.sketchDimensions.addDistanceDimension(desde, p, orienta, texto)
-        cota.parameter.expression = 'abs({}) * 1 mm'.format(expr)
+        cota.parameter.expression = self.m._n('abs({}) * 1 mm'.format(expr))
         return cota
 
     def fijar(self, p, a, b):
@@ -208,7 +310,7 @@ class Croquis:
         a = self.s.sketchCurves.sketchArcs.addByThreePoints(p, self._aqui(*medio), q)
         def acotar():
             cota = self.s.sketchDimensions.addRadialDimension(a, self._aqui(medio[0] + 1, medio[1] + 1))
-            cota.parameter.expression = '({}) * 1 mm'.format(radio)
+            cota.parameter.expression = self.m._n('({}) * 1 mm'.format(radio))
             return cota
         self._probar(acotar)
         return a
@@ -228,7 +330,7 @@ class Croquis:
             self.fijar(k.centerSketchPoint, *centro)
         t = k.centerSketchPoint.geometry
         cota = self.s.sketchDimensions.addDiameterDimension(k, adsk.core.Point3D.create(t.x + 1, t.y + 1, 0))
-        cota.parameter.expression = '2 * ({}) * 1 mm'.format(radio)
+        cota.parameter.expression = self.m._n('2 * ({}) * 1 mm'.format(radio))
 
     def poligono(self, puntos):
         o = self.s.originPoint
@@ -258,39 +360,56 @@ class Croquis:
 
 def comprobar(M):
     """Cambia las medidas un momento y mira que todo las siga. Devuelve lo que no respondió."""
-    antes = {n: M.d.userParameters.itemByName(n).expression for n in ('modulo', 'eje_diam')}
+    antes = {n: M._par(n).expression for n in ('modulo', 'eje_diam')}
     mal = []
     try:
-        M.expr('modulo', '1.25 * ({})'.format(antes['modulo']))
-        M.expr('eje_diam', '0.8 * ({})'.format(antes['eje_diam']))
-        M.d.computeAll()
+        M._par('modulo').expression = '1.25 * ({})'.format(antes['modulo'])
+        M._par('eje_diam').expression = '0.8 * ({})'.format(antes['eje_diam'])
+        M.recalcular()
         mal += ['croquis "{}": {} puntos'.format(q.s.name, q.sueltos()) for q in M.croquis if q.sueltos()]
-        mal += ['operación "{}"'.format(f.name) for f in M.c.features
+        mal += ['operación "{}"'.format(f.name) for f in M.operaciones()
                 if f.healthState == adsk.fusion.FeatureHealthStates.ErrorFeatureHealthState]
     finally:
         for n, e in antes.items():
-            M.expr(n, e)
-        M.d.computeAll()
+            M._par(n).expression = e
+        M.recalcular()
     return mal
 
 
 # ---------------------------------------------------------------------------
 # Lo común a los tres engranajes
 # ---------------------------------------------------------------------------
-def parametros_comunes(M, z, m, ancho, eje, cubo_largo, prisionero):
-    M.par('dientes', z, 'Número de dientes')
-    M.par('modulo', m, 'Módulo (en el helicoidal, el normal; en el cónico, en el extremo grande)', 'mm')
-    M.par('ang_presion', '20 deg', 'Ángulo de presión', 'deg')
-    M.par('alto_diente', '0 mm', 'Alto del diente; 0 = 2,25 × módulo', 'mm')
-    M.par('ancho', ancho, 'Ancho del diente', 'mm')
-    M.par('eje_diam', eje, 'Diámetro del eje interior', 'mm')
-    M.par('cubo_diam', '12 mm', 'Diámetro del cubo', 'mm')
-    M.par('cubo_largo', cubo_largo, 'Largo del cubo' + ('; 0 = sin cubo' if cubo_largo == '0 mm' else ''), 'mm')
-    M.par('chavetero', 0, 'Chavetero: 1 = sí, 0 = no')
-    M.par('chavetero_ancho', '0 mm', '0 = según DIN 6885', 'mm')
-    M.par('chavetero_prof', '0 mm', 'Profundidad en el cubo; 0 = según DIN 6885', 'mm')
-    M.par('prisionero', prisionero, 'Prisionero en el cubo: 1 = sí, 0 = no. Pide eje de 2 mm o más, y cubo')
-    M.par('prisionero_diam', '0 mm', '3 mm = M3; 0 = según el eje', 'mm')
+class Campo:
+    """Una medida que edita el usuario: es un campo del cuadro y un parámetro de Fusion."""
+
+    def __init__(self, id, etiqueta, inicial, unidad='', nota='', minimo=0, maximo=0, clase='medida', grupo=''):
+        self.id, self.etiqueta, self.inicial, self.unidad = id, etiqueta, inicial, unidad
+        self.nota, self.minimo, self.maximo, self.clase, self.grupo = nota or etiqueta, minimo, maximo, clase, grupo
+
+
+def campos_dientes(minimo, maximo, ancho):
+    return [
+        Campo('dientes', 'Número de dientes', 24, '', '', minimo, maximo, 'entero'),
+        Campo('modulo', 'Módulo', 1, 'mm', 'Módulo (en el helicoidal, el normal; en el cónico, en el extremo grande)', 0.5, 12),
+        Campo('ang_presion', 'Ángulo de presión', 20, 'deg', '', 14.5, 30),
+        Campo('alto_diente', 'Alto del diente (0 = auto)', 0, 'mm', 'Alto del diente; 0 = 2,25 × módulo', 0, 40),
+        Campo('ancho', 'Ancho', ancho, 'mm', 'Ancho del diente', 1, 200),
+        Campo('eje_diam', 'Diámetro del eje', 5, 'mm', 'Diámetro del eje interior', 1, 400),
+    ]
+
+
+def campos_fijacion(cubo_largo, cubo_minimo):
+    g = 'Cubo y fijación al eje'
+    auto = '0 = según DIN 6885'
+    return [
+        Campo('cubo_diam', 'Diámetro del cubo', 12, 'mm', '', 2, 600, grupo=g),
+        Campo('cubo_largo', 'Largo del cubo' + ('' if cubo_minimo else ' (0 = sin cubo)'), cubo_largo, 'mm', '', cubo_minimo, 200, grupo=g),
+        Campo('chavetero', 'Chavetero', 0, '', 'Chavetero: 1 = sí, 0 = no', 0, 1, 'casilla', g),
+        Campo('chavetero_ancho', 'Ancho de chaveta (0 = auto)', 0, 'mm', auto, 0, 100, grupo=g),
+        Campo('chavetero_prof', 'Profundidad en el cubo (0 = auto)', 0, 'mm', 'Profundidad en el cubo; ' + auto, 0, 20, grupo=g),
+        Campo('prisionero', 'Prisionero', 0, '', 'Prisionero en el cubo: 1 = sí, 0 = no. Pide eje de 2 mm o más, y cubo', 0, 1, 'casilla', g),
+        Campo('prisionero_diam', 'Medida (3 = M3, 0 = auto)', 0, 'mm', '3 mm = M3; 0 = según el eje', 0, 24, grupo=g),
+    ]
 
 
 def base_comun(M):
@@ -432,28 +551,202 @@ def revisar_antes(M):
         raise RuntimeError('Las medidas iniciales no dan un engranaje posible')
 
 
-def correr(nombre, construir):
-    ui = None
-    try:
-        app = adsk.core.Application.get()
-        ui = app.userInterface
-        M = Modelo(app, nombre)
-        notas = construir(M)
-        malas = comprobar(M)
-        M.c.bRepBodies.item(0).name = nombre
-        app.activeViewport.fit()
-        texto = nombre + ' listo.\n\nPara cambiar medidas: Modificar > Cambiar parámetros.'
-        texto += '\nLos que empiezan con c_ son cálculos internos. AVISOS cuenta lo que no cierra.'
+def diseno_abierto(app):
+    """El diseño que está abierto, o uno nuevo si no hay ninguno."""
+    d = adsk.fusion.Design.cast(app.activeProduct)
+    if not d:
+        app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
+        d = adsk.fusion.Design.cast(app.activeProduct)
+        d.designType = adsk.fusion.DesignTypes.ParametricDesignType
+    if d.designType != adsk.fusion.DesignTypes.ParametricDesignType:
+        raise ValueError('El diseño abierto no guarda historial. Activalo con clic derecho en el nombre del diseño '
+                         '> Capturar historial de diseño, o abrí uno nuevo.')
+    return d
+
+
+def nombre_libre(d):
+    k = 1
+    while d.userParameters.itemByName('g{}_dientes'.format(k)):
+        k += 1
+    return 'g{}'.format(k)
+
+
+VIVOS = []      # Fusion no guarda los manejadores de eventos: si no quedan acá, se pierden
+
+
+def manejador(clase, accion, ui):
+    class Manejador(clase):
+        def __init__(self):
+            super().__init__()
+
+        def notify(self, args):
+            try:
+                accion(args)
+            except Exception:
+                ui.messageBox('Error en el cuadro de medidas:\n\n' + traceback.format_exc())
+    m = Manejador()
+    VIVOS.append(m)
+    return m
+
+
+class Cuadro:
+    """Cuadro con las medidas del engranaje. Al aceptar, lo construye en el diseño abierto."""
+
+    def __init__(self, tipo, clave, campos, resumen, construir):
+        self.tipo, self.campos, self.resumen, self.construir = tipo, campos, resumen, construir
+        self.id = 'gearbuilder_' + clave
+        self.app = adsk.core.Application.get()
+        self.ui = self.app.userInterface
+        self.entradas = {}
+        self.pedido = None
+
+    def abrir(self):
+        self.d = diseno_abierto(self.app)
+        # Se construye después de cerrar el cuadro, en un evento propio
+        self.app.unregisterCustomEvent(self.id)
+        ev = self.app.registerCustomEvent(self.id)
+        ev.add(manejador(adsk.core.CustomEventHandler, self.fabricar, self.ui))
+        vieja = self.ui.commandDefinitions.itemById(self.id)
+        if vieja:
+            vieja.deleteMe()
+        self.definicion = self.ui.commandDefinitions.addButtonDefinition(self.id, self.tipo, '')
+        self.definicion.commandCreated.add(manejador(adsk.core.CommandCreatedEventHandler, self.armar, self.ui))
+        self.definicion.execute()
+        adsk.autoTerminate(False)
+
+    def cerrar(self):
+        self.app.unregisterCustomEvent(self.id)
+        self.definicion.deleteMe()
+        adsk.terminate()
+
+    # --- el cuadro -----------------------------------------------------------
+    def armar(self, args):
+        cmd = args.command
+        cmd.isExecutedWhenPreEmpted = False
+        cmd.okButtonText = 'Crear'
+        cmd.setDialogInitialSize(360, 760)
+        ins = cmd.commandInputs
+        dibujo = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'resources', 'dibujo.png')
+        if os.path.exists(dibujo):
+            ins.addImageCommandInput('dibujo', '', dibujo).isFullWidth = True
+        self.nombre = ins.addStringValueInput('nombre', 'Nombre corto', nombre_libre(self.d))
+        self.nombre.tooltip = 'Prefijo de los parámetros de este engranaje, por ejemplo g1_modulo'
+        grupos = {}
+        for c in self.campos:
+            donde = ins
+            if c.grupo:
+                if c.grupo not in grupos:
+                    grupos[c.grupo] = ins.addGroupCommandInput('grupo{}'.format(len(grupos)), c.grupo)
+                donde = grupos[c.grupo].children
+            if c.clase == 'entero':
+                e = donde.addIntegerSpinnerCommandInput(c.id, c.etiqueta, c.minimo, c.maximo, 1, c.inicial)
+            elif c.clase == 'casilla':
+                e = donde.addBoolValueInput(c.id, c.etiqueta, True, '', bool(c.inicial))
+            else:
+                e = donde.addValueInput(c.id, c.etiqueta, c.unidad, adsk.core.ValueInput.createByString(
+                    '{:g} {}'.format(c.inicial, c.unidad)))
+            e.tooltip = c.nota
+            self.entradas[c.id] = e
+        self.texto = ins.addTextBoxCommandInput('resultado', '', '', 6, True)
+        cmd.inputChanged.add(manejador(adsk.core.InputChangedEventHandler, lambda a: self.actualizar(), self.ui))
+        cmd.validateInputs.add(manejador(adsk.core.ValidateInputsEventHandler, self.validar, self.ui))
+        cmd.execute.add(manejador(adsk.core.CommandEventHandler, self.aceptar, self.ui))
+        cmd.destroy.add(manejador(adsk.core.CommandEventHandler, self.fin, self.ui))
+        self.actualizar()
+
+    def leer(self):
+        """{id: (expresión, valor en mm o grados)}"""
+        v = {}
+        for c in self.campos:
+            e = self.entradas[c.id]
+            if c.clase in ('entero', 'casilla'):
+                v[c.id] = (str(int(e.value)), int(e.value))
+            else:       # la API da cm y radianes
+                v[c.id] = (e.expression, e.value * 10 if c.unidad == 'mm' else math.degrees(e.value))
+        return v
+
+    def problema(self):
+        """Por qué no se puede crear, o ''."""
+        n = self.nombre.value.strip()
+        if not re.match(r'^[A-Za-z][A-Za-z0-9]*$', n):
+            return 'El nombre corto lleva solo letras sin acento y números, y empieza con una letra.'
+        if self.d.userParameters.itemByName(n + '_dientes'):
+            return 'Ya hay un engranaje llamado {} en este diseño.'.format(n)
+        for c in self.campos:
+            if c.clase == 'medida' and not self.entradas[c.id].isValidExpression:
+                return '{}: no se entiende el valor.'.format(c.etiqueta)
+        v = {k: x[1] for k, x in self.leer().items()}
+        for c in self.campos:
+            if not c.minimo - 1e-9 <= v[c.id] <= c.maximo + 1e-9:
+                return '{}: tiene que estar entre {:g} y {:g} {}.'.format(c.etiqueta, c.minimo, c.maximo, c.unidad.replace('deg', 'grados'))
+        self.numeros, mal = self.resumen(v)
+        return mal
+
+    def actualizar(self):
+        for llave, hijos in (('chavetero', ('chavetero_ancho', 'chavetero_prof')), ('prisionero', ('prisionero_diam',))):
+            for h in hijos:
+                self.entradas[h].isEnabled = self.entradas[llave].value
+        mal = self.problema()
+        self.texto.formattedText = '<b>{}</b>'.format(mal) if mal else '<br/>'.join(self.numeros)
+
+    def validar(self, args):
+        args.areInputsValid = not self.problema()
+
+    def aceptar(self, args):
+        self.pedido = (self.nombre.value.strip(), self.leer())
+
+    def fin(self, args):
+        if self.pedido:
+            self.app.fireCustomEvent(self.id)
+        else:
+            self.cerrar()
+
+    # --- la construcción -------------------------------------------------------
+    def fabricar(self, args):
+        try:
+            self.ui.messageBox(self.crear())
+        except Exception:
+            self.ui.messageBox('No se pudo crear el engranaje:\n\n' + traceback.format_exc())
+        finally:
+            self.cerrar()
+
+    def crear(self):
+        prefijo, valores = self.pedido
+        M = Modelo(self.d, self.tipo, prefijo, self.campos, valores)
+        try:
+            M.medidas()
+            notas = self.construir(M)
+            malas = comprobar(M)
+            M.cuerpo.name = '{} {}'.format(self.tipo, prefijo)
+        except Exception:
+            M.deshacer()
+            raise
+        finally:
+            M.mostrar()
+        M.ubicar()
+        self.app.activeViewport.fit()
+        texto = '{} {p} listo.\n\nPara cambiarlo: Modificar > Cambiar parámetros, los que empiezan con {p}_.'.format(self.tipo, p=prefijo)
+        texto += '\nLos {p}_c_... son cálculos internos. {p}_AVISOS cuenta lo que no cierra.'.format(p=prefijo)
+        texto += '\nPara agregar otro engranaje, ejecutá de nuevo un script con este diseño abierto.'
         texto += '\n\nAvisos ahora: {}'.format(len(notas)) + ''.join('\n- ' + n for n in notas)
         if malas:
             texto += ('\n\nATENCIÓN: al cambiar las medidas, esto no las siguió:\n- ' + '\n- '.join(malas) +
                       '\nEl modelo está bien con las medidas actuales, pero no las cambies sin revisar.')
         else:
             texto += '\n\nComprobado: el modelo sigue los cambios de módulo y de eje.'
-        ui.messageBox(texto)
+        return texto
+
+
+def correr(tipo, clave, campos, resumen, construir):
+    ui = None
+    try:
+        ui = adsk.core.Application.get().userInterface
+        Cuadro(tipo, clave, campos, resumen, construir).abrir()
+    except ValueError as e:
+        ui.messageBox(str(e))
     except Exception:
         if ui:
-            ui.messageBox('No se pudo crear el engranaje:\n\n' + traceback.format_exc())
+            ui.messageBox('No se pudo abrir el cuadro de medidas:\n\n' + traceback.format_exc())
         else:
             raise
 
@@ -519,9 +812,6 @@ def calculos_conico(M):
 
 
 def construir(M):
-    parametros_comunes(M, 24, '1 mm', '6 mm', '5 mm', '5 mm', 1)
-    M.par('dientes_par', 36, 'Dientes del engranaje par. Para obtener el par, intercambiar con "dientes"')
-    M.par('ang_ejes', '90 deg', 'Ángulo entre ejes', 'deg')
     calculos_conico(M)
 
     s = Croquis(M, M.c.xZConstructionPlane, 'Cuerpo', vertical=True)
@@ -539,8 +829,7 @@ def construir(M):
     for z, q, nombre in (('c_baja_z', 'c_q1', 'Hueco grande'), ('c_alta_z', 'c_q2', 'Hueco chico')):
         ent.loftSections.add(dibujar_hueco(M, M.plano(z, 'Plano ' + nombre.lower()), nombre, 'c_r_corte', q).perfil())
     ent.isSolid = True
-    f = M.c.features.loftFeatures.add(ent)
-    f.name = 'Hueco entre dientes'
+    f = M.crear(M.c.features.loftFeatures, ent, 'Hueco entre dientes')
     M.repetir([f])
     terminar(M, 'c_z_frente', 'c_cubo_l / 2')
 
@@ -563,5 +852,35 @@ def construir(M):
     ])
 
 
+def resumen_conico(v):
+    """Medidas que se ven en el cuadro, y por qué no se puede construir ('' si se puede)."""
+    s, z = math.radians(v['ang_ejes']), v['dientes']
+    cono = math.atan2(math.sin(s), v['dientes_par'] / z + math.cos(s))
+    cabeza = (v['alto_diente'] or 2.25 * v['modulo']) / 2.25
+    d = v['modulo'] * z
+    dist = d / 2 / math.sin(cono)
+    fondo = (d - 2.5 * cabeza * math.cos(cono)) * max(0.05, 1 - v['ancho'] / dist)
+    mal = ''
+    if max(cono, s - cono) > math.radians(83):
+        mal = 'Relación demasiado grande para un cónico.'
+    elif v['ancho'] > 0.9 * dist:
+        mal = 'El ancho casi llega al vértice: tiene que medir menos de {:.1f} mm.'.format(0.9 * dist)
+    elif v['eje_diam'] >= fondo - 0.1:
+        mal = 'El eje corta los dientes: tiene que medir menos de {:.1f} mm.'.format(fondo)
+    elif v['cubo_diam'] <= v['eje_diam'] + 0.1:
+        mal = 'El cubo tiene que ser más grande que el eje.'
+    return ['Diámetro primitivo: {:.2f} mm'.format(d), 'Diámetro exterior: {:.2f} mm'.format(d + 2 * cabeza * math.cos(cono)),
+            'Cono primitivo: {:.2f}° (el del par, {:.2f}°)'.format(math.degrees(cono), math.degrees(s - cono)),
+            'Ancho recomendado: hasta {:.1f} mm'.format(min(dist / 3, 10 * v['modulo']))], mal
+
+
+CAMPOS = campos_dientes(10, 120, 6)
+CAMPOS[1:1] = [
+    Campo('dientes_par', 'Dientes del par', 36, '', 'Dientes del engranaje par. Para obtener el par, intercambiar con los dientes', 10, 120, 'entero'),
+    Campo('ang_ejes', 'Ángulo entre ejes', 90, 'deg', '', 30, 120),
+]
+CAMPOS += campos_fijacion(5, 0.5)
+
+
 def run(context):
-    correr('Engranaje cónico', construir)
+    correr('Engranaje cónico', 'conico', CAMPOS, resumen_conico, construir)

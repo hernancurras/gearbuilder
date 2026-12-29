@@ -3,7 +3,7 @@
 Parametric spur, helical and bevel gears, built two ways from the same parameters and the same consistency checks:
 
 - **Python**: [`engranajes.py`](engranajes.py) writes a STEP file with [CadQuery](https://github.com/CadQuery/cadquery). No CAD program needed.
-- **Autodesk Fusion**: three scripts in [`fusion/`](fusion) that each create a native design driven by user parameters.
+- **Autodesk Fusion**: three scripts in [`fusion/`](fusion) that show a dialog and add a native gear, driven by its own user parameters, to the open design. Run them as many times as you need.
 
 *[Leer en español](README.es.md)*
 
@@ -69,11 +69,19 @@ gear.exportar("bevel.step")
 1. Download this repository and keep the `fusion` folder somewhere permanent.
 2. In Fusion, open **Utilities > Add-Ins > Scripts and Add-Ins** (Shift + S).
 3. Use **+** to add one gear's folder, such as `fusion/EngranajeRecto`.
-4. Select it and press **Run**. It creates a new design.
-5. Change sizes in **Modify > Change Parameters**. The model updates by itself.
-6. Save the design, or export it as `.f3d` or STEP. You don't need the script again.
+4. Open the design that will hold the gears, then select the script and press **Run**.
+5. Fill in the dialog. It shows the resulting diameters as you type, and says why if a size can't be built. Press **Crear** (Create).
+6. Run it again, or run another gear's script, to add more gears.
 
-In the parameter list, edit the plain names, such as `dientes` or `modulo`. Names starting with `c_` are internal calculations. Names starting with `av_` turn to 1 when something doesn't add up, and `AVISOS` is the total.
+### Several gears in one design
+
+Each gear has a short name, such as `g1` or `corona`, which starts the name of all its parameters: `g1_dientes`, `g1_modulo` and so on. So each one can be changed on its own in **Modify > Change Parameters**.
+
+To make meshing gears share a size, type the other gear's parameter instead of a number, in the dialog or later. With `g1_modulo` as the module of the second gear, changing `g1_modulo` updates both.
+
+Each gear is a component with one body, placed next to the previous one. You position it with joints. In a design of type *Part*, which can't hold components, it is added as a body.
+
+In the parameter list, names with `_c_`, such as `g1_c_rp`, are internal calculations. Names with `_av_` turn to 1 when something doesn't add up, and `g1_AVISOS` is the total.
 
 > **Status:** the Fusion scripts are still being tested inside Fusion. So far they were checked against a simulator of its API, which rebuilt the shapes and compared them with the Python version. When a script finishes, it briefly changes the module and bore, checks that the model follows, and reports anything that didn't. If one fails, please open an issue with the message it shows.
 
@@ -81,20 +89,22 @@ In the parameter list, edit the plain names, such as `dientes` or `modulo`. Name
 
 Lengths are in mm and angles in degrees.
 
+In Fusion, each name starts with the gear's short name, as in `g1_dientes`.
+
 | Meaning | Python | Fusion | Default |
 |---|---|---|---|
 | Number of teeth | `--dientes` | `dientes` | 24 |
 | Module (normal for helical, at the large end for bevel) | `--modulo` | `modulo` | 1 |
 | Pressure angle | `--presion` | `ang_presion` | 20 |
 | Tooth height, 0 = 2.25 × module | `--alto` | `alto_diente` | 0 |
-| Face width | `--ancho` | `ancho` | 5 (bevel 6) |
+| Face width | `--ancho` | `ancho` | 5 (bevel 6; Fusion: spur 8, helical 10) |
 | Bore diameter, from 1 mm | `--eje` | `eje_diam` | 5 |
 | Hub diameter | `--cubo` | `cubo_diam` | 12 |
 | Hub length, 0 = no hub (spur and helical) | `--cubo-largo` | `cubo_largo` | 0 (bevel 5) |
 | Keyway, 1 = on | `--chavetero` | `chavetero` | 0 |
 | Keyway width, 0 = from DIN 6885-1 | `--chavetero-ancho` | `chavetero_ancho` | 0 |
 | Keyway depth in the hub, 0 = from DIN 6885-1 | `--chavetero-prof` | `chavetero_prof` | 0 |
-| Set screw, 1 = on (needs a hub and a bore of 2 mm or more) | `--prisionero` | `prisionero` | 0 (Fusion bevel 1) |
+| Set screw, 1 = on (needs a hub and a bore of 2 mm or more) | `--prisionero` | `prisionero` | 0 |
 | Set screw size, 3 = M3, 0 = chosen from the bore | `--prisionero-medida` | `prisionero_diam` | 0 |
 | **Helical:** helix angle, + right hand, - left hand | `--helice` | `ang_helice` | 20 |
 | **Helical:** 1 = single, 2 = double | `--helices` | `helices` | 1 |
@@ -114,7 +124,7 @@ Both versions warn about:
 - a non-standard pressure angle or keyway (DIN 6885-1 starts at 6 mm shafts)
 - a hub or set screw that doesn't fit
 
-Python also warns about non-standard modules and set screw sizes, and refuses combinations that can't be built. Fusion doesn't stop you: an impossible size shows up as a failed feature in the timeline.
+Python also warns about non-standard modules and set screw sizes, and refuses combinations that can't be built. The Fusion dialog refuses them too, but later changes in the parameter list aren't checked that way: an impossible size shows up as a failed feature in the timeline.
 
 ## Limits
 
