@@ -44,7 +44,7 @@ El helicoidal doble puede tardar cerca de medio minuto.
 5. Cambiar medidas en **Modificar > Cambiar parámetros**.
 6. Guardar el diseño, o exportarlo como `.f3d` o `.step`. El script no hace falta otra vez.
 
-> **Estado:** los scripts todavía no se ejecutaron dentro de Fusion. Se probaron con un simulador de su API.
+> **Estado:** los scripts todavía se están probando dentro de Fusion; hasta ahora se revisaron con un simulador de su API. Al terminar, cada script cambia un momento el módulo y el eje, comprueba que el modelo los siga y avisa si algo no respondió.
 
 En la tabla de parámetros:
 

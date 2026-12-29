@@ -48,6 +48,7 @@ class Modelo:
         self.d.designType = adsk.fusion.DesignTypes.ParametricDesignType
         self.c = self.d.rootComponent
         self.nombre = nombre
+        self.croquis = []
         self.F = adsk.fusion.FeatureOperations
 
     # --- parámetros ---------------------------------------------------------
@@ -127,73 +128,150 @@ class Modelo:
 
 
 class Croquis:
-    """Croquis con cada punto acotado por expresiones. (a, b) es (x, y), o (radio, altura) en el plano XZ."""
+    """Croquis ligado a expresiones. (a, b) es (x, y), o (radio, altura) en el plano XZ.
+
+    Primero se dibujan las curvas y después se acotan los puntos que ellas crearon: si se le pasan
+    puntos ya acotados a un spline, Fusion los duplica y la curva queda suelta.
+    """
 
     def __init__(self, modelo, plano, nombre, vertical=False):
         self.m = modelo
         self.s = modelo.c.sketches.add(plano)
         self.s.name = nombre
         self.vertical = vertical
-        self.s.isComputeDeferred = True
+        self.puntos = []        # (punto, a, b), para comprobar que sigan a los parámetros
+        self.grupos = ({}, {})  # por eje: expresión -> primer punto que la usa
+        modelo.croquis.append(self)
 
     def _aqui(self, a, b):
         if self.vertical:
             return self.s.modelToSketchSpace(adsk.core.Point3D.create(a / 10, 0, b / 10))
         return adsk.core.Point3D.create(a / 10, b / 10, 0)      # la API trabaja en cm
 
-    def punto(self, a, b):
-        va, vb = self.m.num(a), self.m.num(b)
-        o = self.s.originPoint
-        if abs(va) < 1e-7 and abs(vb) < 1e-7:
-            return o
-        p = self.s.sketchPoints.add(self._aqui(va, vb))
-        O = adsk.fusion.DimensionOrientations
-        texto = self._aqui(va * 1.05 + 1, vb * 1.05 + 1)
-        # En los dos planos, la primera medida es horizontal en el croquis y la segunda vertical
-        for v, e, orienta, alinear in ((va, a, O.HorizontalDimensionOrientation, 'addVerticalPoints'),
-                                       (vb, b, O.VerticalDimensionOrientation, 'addHorizontalPoints')):
-            if abs(v) < 1e-7:
-                getattr(self.s.geometricConstraints, alinear)(o, p)
-            else:
-                cota = self.s.sketchDimensions.addDistanceDimension(o, p, orienta, texto)
-                cota.parameter.expression = 'abs({}) * 1 mm'.format(e)
-        return p
+    def lugar(self, a, b):
+        """Dónde va un punto, según el valor actual de sus expresiones."""
+        return self._aqui(self.m.num(a), self.m.num(b))
 
+    # --- restricciones ------------------------------------------------------
+    @staticmethod
+    def _probar(accion):
+        """True si Fusion aceptó la restricción. Si ya estaba puesta, la rechaza por sobredefinida."""
+        try:
+            return accion() is not None
+        except RuntimeError:
+            return False
+
+    def _cota(self, desde, p, eje, expr):
+        O = adsk.fusion.DimensionOrientations
+        orienta = (O.HorizontalDimensionOrientation, O.VerticalDimensionOrientation)[eje]
+        g = p.geometry
+        texto = adsk.core.Point3D.create(g.x * 1.05 + 0.3, g.y * 1.05 + 0.3, 0)
+        cota = self.s.sketchDimensions.addDistanceDimension(desde, p, orienta, texto)
+        cota.parameter.expression = 'abs({}) * 1 mm'.format(expr)
+        return cota
+
+    def fijar(self, p, a, b):
+        """Liga un punto a sus dos expresiones. Las coordenadas repetidas se alinean en vez de acotarse."""
+        self.puntos.append((p, a, b))
+        o, G = self.s.originPoint, self.s.geometricConstraints
+        for eje, e in enumerate((a, b)):
+            alinear = (G.addVerticalPoints, G.addHorizontalPoints)[eje]
+            grupo = self.grupos[eje]
+            if e in grupo:
+                q = grupo[e]
+                self._probar(lambda: alinear(q, p))
+                continue
+            if abs(self.m.num(e)) < 1e-7:
+                self._probar(lambda: alinear(o, p))
+            elif not self._probar(lambda: self._cota(o, p, eje, e)):
+                # Otra forma de decir lo mismo: la distancia a un punto que ya está ubicado
+                for otra, q in grupo.items():
+                    if abs(self.m.num('({}) - ({})'.format(e, otra))) > 1e-7 and self._probar(
+                            lambda: self._cota(q, p, eje, '({}) - ({})'.format(e, otra))):
+                        break
+            grupo[e] = p
+
+    def sueltos(self):
+        """Cuántos puntos no están donde piden sus expresiones."""
+        mal = 0
+        for p, a, b in self.puntos:
+            g, q = p.geometry, self.lugar(a, b)
+            mal += math.hypot(g.x - q.x, g.y - q.y) > 1e-4
+        return mal
+
+    # --- dibujo ---------------------------------------------------------------
     def linea(self, p, q):
         return self.s.sketchCurves.sketchLines.addByTwoPoints(p, q)
 
     def arco(self, p, medio, q, radio):
         """`medio` son dos números (mm) por donde pasa; el radio queda acotado."""
         a = self.s.sketchCurves.sketchArcs.addByThreePoints(p, self._aqui(*medio), q)
-        cota = self.s.sketchDimensions.addRadialDimension(a, self._aqui(medio[0] + 1, medio[1] + 1))
-        cota.parameter.expression = '({}) * 1 mm'.format(radio)
+        def acotar():
+            cota = self.s.sketchDimensions.addRadialDimension(a, self._aqui(medio[0] + 1, medio[1] + 1))
+            cota.parameter.expression = '({}) * 1 mm'.format(radio)
+            return cota
+        self._probar(acotar)
         return a
 
     def curva(self, puntos):
+        """Spline por los puntos dados como expresiones. Devuelve los puntos que creó Fusion."""
         c = adsk.core.ObjectCollection.create()
-        for p in puntos:
-            c.add(p)
-        return self.s.sketchCurves.sketchFittedSplines.add(c)
+        for a, b in puntos:
+            c.add(self.lugar(a, b))
+        fp = self.s.sketchCurves.sketchFittedSplines.add(c).fitPoints
+        return [fp.item(k) for k in range(fp.count)]
 
     def circulo(self, centro, radio):
-        c = self.punto(*centro) if centro else self.s.originPoint
-        k = self.s.sketchCurves.sketchCircles.addByCenterRadius(c, self.m.num(radio) / 10)
-        t = c.geometry
+        k = self.s.sketchCurves.sketchCircles.addByCenterRadius(
+            self.lugar(*centro) if centro else self.s.originPoint, self.m.num(radio) / 10)
+        if centro:
+            self.fijar(k.centerSketchPoint, *centro)
+        t = k.centerSketchPoint.geometry
         cota = self.s.sketchDimensions.addDiameterDimension(k, adsk.core.Point3D.create(t.x + 1, t.y + 1, 0))
         cota.parameter.expression = '2 * ({}) * 1 mm'.format(radio)
 
     def poligono(self, puntos):
-        ps = [self.punto(a, b) for a, b in puntos]
-        for i, p in enumerate(ps):
-            self.linea(p, ps[(i + 1) % len(ps)])
+        o = self.s.originPoint
+        def lugar(k):
+            a, b = puntos[k]
+            return o if abs(self.m.num(a)) < 1e-7 and abs(self.m.num(b)) < 1e-7 else self.lugar(a, b)
+        primera = l = self.linea(lugar(0), lugar(1))
+        ps = [l.startSketchPoint, l.endSketchPoint]
+        for k in range(2, len(puntos)):
+            l = self.linea(l.endSketchPoint, lugar(k))
+            ps.append(l.endSketchPoint)
+        self.linea(l.endSketchPoint, primera.startSketchPoint)
+        for p, (a, b) in zip(ps, puntos):
+            if lugar(puntos.index((a, b))) is o:
+                self.grupos[0].setdefault(a, o)
+                self.grupos[1].setdefault(b, o)
+            else:
+                self.fijar(p, a, b)
 
     def perfil(self):
-        self.s.isComputeDeferred = False
         self.s.isVisible = False
         if self.s.profiles.count != 1:
             raise RuntimeError('El croquis "{}" dio {} perfiles en lugar de 1'.format(
                 self.s.name, self.s.profiles.count))
         return self.s.profiles.item(0)
+
+
+def comprobar(M):
+    """Cambia las medidas un momento y mira que todo las siga. Devuelve lo que no respondió."""
+    antes = {n: M.d.userParameters.itemByName(n).expression for n in ('modulo', 'eje_diam')}
+    mal = []
+    try:
+        M.expr('modulo', '1.25 * ({})'.format(antes['modulo']))
+        M.expr('eje_diam', '0.8 * ({})'.format(antes['eje_diam']))
+        M.d.computeAll()
+        mal += ['croquis "{}": {} puntos'.format(q.s.name, q.sueltos()) for q in M.croquis if q.sueltos()]
+        mal += ['operación "{}"'.format(f.name) for f in M.c.features
+                if f.healthState == adsk.fusion.FeatureHealthStates.ErrorFeatureHealthState]
+    finally:
+        for n, e in antes.items():
+            M.expr(n, e)
+        M.d.computeAll()
+    return mal
 
 
 # ---------------------------------------------------------------------------
@@ -267,25 +345,33 @@ def dibujar_hueco(M, plano, nombre, r_fondo, escala='1'):
         return ('{q} * (({x}) * {c} - {l} * ({y}) * {n})'.format(q=escala, x=x, y=y, l=lado, c=cos(giro), n=sen(giro)),
                 '{q} * (({x}) * {n} + {l} * ({y}) * {c})'.format(q=escala, x=x, y=y, l=lado, c=cos(giro), n=sen(giro)))
     lados = {}
+    u = PUNTOS - 1
+    pendientes = []
     for l in ('1', '-1'):
-        flanco = [s.punto(*girado('c_x%d' % k, 'c_y%d' % k, l)) for k in range(PUNTOS)]
-        a = s.punto(*girado('c_gax', 'c_gay', l))
-        b = s.punto(*girado('c_gbx', 'c_gby', l))
-        u = PUNTOS - 1
-        lejos = s.punto('{} * 1.2 * c_r_lejos'.format(escala), girado('c_x%d' % u, 'c_y%d' % u, l)[1])
-        s.curva(flanco)
-        s.linea(flanco[0], a)
-        s.linea(flanco[u], lejos)
+        flanco = [girado('c_x%d' % k, 'c_y%d' % k, l) for k in range(PUNTOS)]
+        a = girado('c_gax', 'c_gay', l)
+        b = girado('c_gbx', 'c_gby', l)
+        lejos = ('{} * 1.2 * c_r_lejos'.format(escala), flanco[u][1])
+        ps = s.curva(flanco)
+        pa = s.linea(ps[0], s.lugar(*a)).endSketchPoint
+        pl = s.linea(ps[u], s.lugar(*lejos)).endSketchPoint
         # Punto medio del redondeo, solo para ubicar el arco
         cx, cy, r = M.num('c_gcx'), M.num('c_gcy'), M.num('c_gred')
         ang = [math.atan2(M.num('c_g%sy' % i) - cy, M.num('c_g%sx' % i) - cx) % (2 * math.pi) for i in 'ab']
         t = sum(ang) / 2
         mx, my = cx + r * math.cos(t), cy + r * math.sin(t)
         medio = [M.num(e) for e in girado('{:.9f}'.format(mx), '{:.9f}'.format(my), l)]
-        s.arco(a, medio, b, '{} * c_gred'.format(escala))
-        lados[l] = (b, lejos)
+        arco = s.arco(pa, medio, s.lugar(*b), '{} * c_gred'.format(escala))
+        # Según el sentido del arco, Fusion puede dar vuelta sus extremos: el nuevo es el que no es pa
+        q = s.lugar(*b)
+        pb = min((arco.startSketchPoint, arco.endSketchPoint),
+                 key=lambda p: math.hypot(p.geometry.x - q.x, p.geometry.y - q.y))
+        lados[l] = (pb, pl)
+        pendientes += list(zip(ps, flanco)) + [(pa, a), (pb, b), (pl, lejos)]
     s.linea(lados['1'][1], lados['-1'][1])
     s.arco(lados['1'][0], [M.num(e) for e in girado(r_fondo, '0', '1')], lados['-1'][0], '{} * {}'.format(escala, r_fondo))
+    for p, (a, b) in pendientes:
+        s.fijar(p, a, b)
     return s
 
 
@@ -353,14 +439,17 @@ def correr(nombre, construir):
         ui = app.userInterface
         M = Modelo(app, nombre)
         notas = construir(M)
-        malas = [f.name for f in M.c.features if f.healthState != adsk.fusion.FeatureHealthStates.HealthyFeatureHealthState]
+        malas = comprobar(M)
         M.c.bRepBodies.item(0).name = nombre
         app.activeViewport.fit()
         texto = nombre + ' listo.\n\nPara cambiar medidas: Modificar > Cambiar parámetros.'
         texto += '\nLos que empiezan con c_ son cálculos internos. AVISOS cuenta lo que no cierra.'
         texto += '\n\nAvisos ahora: {}'.format(len(notas)) + ''.join('\n- ' + n for n in notas)
         if malas:
-            texto += '\n\nRevisá estas operaciones en la línea de tiempo: ' + ', '.join(malas)
+            texto += ('\n\nATENCIÓN: al cambiar las medidas, esto no las siguió:\n- ' + '\n- '.join(malas) +
+                      '\nEl modelo está bien con las medidas actuales, pero no las cambies sin revisar.')
+        else:
+            texto += '\n\nComprobado: el modelo sigue los cambios de módulo y de eje.'
         ui.messageBox(texto)
     except Exception:
         if ui:
@@ -454,10 +543,11 @@ def construir(M):
     # El hueco se dibuja en el medio del ancho, y desde ahí gira hacia arriba y hacia abajo
     s = dibujar_hueco(M, M.plano('c_b / 2', 'Medio del ancho'), 'Hueco entre dientes', 'c_r_fondo_min')
     g = Croquis(M, M.c.xZConstructionPlane, 'Caminos de la hélice', vertical=True)
-    medio = g.punto('0', 'c_b / 2')
-    arriba = g.linea(medio, g.punto('0', 'c_b / 2 + c_pasada'))
-    abajo = g.linea(medio, g.punto('0', 'c_b / 2 - c_pasada'))
-    g.s.isComputeDeferred = False
+    pm, pa, pb = ('0', 'c_b / 2'), ('0', 'c_b / 2 + c_pasada'), ('0', 'c_b / 2 - c_pasada')
+    arriba = g.linea(g.lugar(*pm), g.lugar(*pa))
+    abajo = g.linea(arriba.startSketchPoint, g.lugar(*pb))
+    for p, e in ((arriba.startSketchPoint, pm), (arriba.endSketchPoint, pa), (abajo.endSketchPoint, pb)):
+        g.fijar(p, *e)
     g.s.isVisible = False
     fa = helice(M, s, M.c.features.createPath(arriba, False), 'c_sentido_a', 'Hélice de arriba')
     fb = helice(M, s, M.c.features.createPath(abajo, False), 'c_sentido_b', 'Hélice de abajo')

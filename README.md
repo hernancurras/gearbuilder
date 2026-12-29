@@ -75,7 +75,7 @@ gear.exportar("bevel.step")
 
 In the parameter list, edit the plain names, such as `dientes` or `modulo`. Names starting with `c_` are internal calculations. Names starting with `av_` turn to 1 when something doesn't add up, and `AVISOS` is the total.
 
-> **Status:** the Fusion scripts have not been run inside Fusion yet. They were tested against a simulator of its API, which checked units and rebuilt the shapes to compare them with the Python version. If one fails, please open an issue with the error message it shows.
+> **Status:** the Fusion scripts are still being tested inside Fusion. So far they were checked against a simulator of its API, which rebuilt the shapes and compared them with the Python version. When a script finishes, it briefly changes the module and bore, checks that the model follows, and reports anything that didn't. If one fails, please open an issue with the message it shows.
 
 ## Parameters
 
